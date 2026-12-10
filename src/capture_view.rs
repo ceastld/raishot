@@ -3026,14 +3026,8 @@ impl CaptureView {
             cx.stop_propagation();
             return;
         }
-        let flyout_pinned = self.flyout.pinned();
         if self.flyout.close() {
             cx.notify();
-            // 点击打开的下拉像菜单一样吃掉这次点击；悬停展开的只收起，不打断绘制。
-            if flyout_pinned {
-                self.invalidate_click_sequence();
-                return;
-            }
         }
         if self.toolbar_panel != ToolbarPanel::None {
             self.toolbar_panel = ToolbarPanel::None;

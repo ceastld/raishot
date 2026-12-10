@@ -3,11 +3,17 @@ use crate::{
     annotation::Tool,
     capture_view::{Action, CaptureView},
     geometry::Rect,
-    toolbar_groups::{self, Flyout, RecognizeMode, Slot, ToolGroup, GRIP_WIDTH, GROUP_WIDTH},
+    toolbar_groups::{self, Flyout, RecognizeMode, Slot, ToolGroup, GRIP_WIDTH, TOOL_WIDTH},
     toolbar_icons::{self, Icon},
-    toolbar_layout::{PanelRect, ToolbarLayout, ToolbarPanel},
+    toolbar_layout::{
+        PanelRect, ToolbarFlyout, ToolbarLayout, ToolbarPanel, FLYOUT_GAP, FLYOUT_PADDING,
+        FLYOUT_TIP_HEIGHT, FLYOUT_TIP_WIDTH,
+    },
 };
-use gpui::{div, prelude::*, px, rgb, rgba, Context, MouseButton, SharedString, Window};
+use gpui::{
+    canvas, div, point, prelude::*, px, rgb, rgba, Context, MouseButton, PathBuilder, SharedString,
+    Window,
+};
 
 #[path = "tool_shortcut_hints.rs"]
 pub(crate) mod shortcut_hints;
@@ -112,6 +118,7 @@ const EXTRA: &[(&str, &str, &str, Tool)] = &[
 
 /// 主栏按钮的 GPUI 悬停组名；角标只在所属按钮悬停时显示。
 const BUTTON_GROUP: &str = "toolbar-button";
+const PRIMARY_PADDING_Y: f32 = 7.;
 
 /// “更多”弹层顶部页签高度与对象图标按钮边长。
 const MORE_TAB_HEIGHT: f32 = 26.;
@@ -232,6 +239,36 @@ fn flyout_root_id(flyout: Flyout) -> &'static str {
         Flyout::Tools(group) => group.id(),
         Flyout::Recognize => "group-recognize",
     }
+}
+
+fn flyout_tip(center_x: f32, y: f32, down: bool, p: Palette) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (base, tip) = if down {
+                (bounds.top(), bounds.bottom())
+            } else {
+                (bounds.bottom(), bounds.top())
+            };
+            let x = bounds.left() + px(FLYOUT_TIP_WIDTH / 2.);
+            for (inset, color) in [(0., p.border), (1.5, p.background)] {
+                let tip = tip + px(if down { -inset } else { inset });
+                let mut path = PathBuilder::fill();
+                path.move_to(point(bounds.left() + px(inset), base));
+                path.line_to(point(x, tip));
+                path.line_to(point(bounds.right() - px(inset), base));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            }
+        },
+    )
+    .absolute()
+    .left(px(center_x - FLYOUT_TIP_WIDTH / 2.))
+    .top(px(y))
+    .w(px(FLYOUT_TIP_WIDTH))
+    .h(px(FLYOUT_TIP_HEIGHT + 1.))
 }
 
 fn recognize_icon(mode: RecognizeMode) -> Icon {
@@ -572,7 +609,7 @@ impl CaptureView {
             }
         }
     }
-    /// 拖动、绘制或已有菜单时不因悬停弹出下拉。
+    /// 拖动、绘制或已有菜单时不因悬停弹出气泡。
     fn flyout_hover_allowed(&self) -> bool {
         self.toolbar_panel == ToolbarPanel::None
             && self.toolbar_drag.is_none()
@@ -607,9 +644,9 @@ impl CaptureView {
         };
         self.schedule_flyout(timer, cx);
     }
-    /// 分组按钮：左侧执行当前显示的项，右侧箭头展开下拉；悬停稍停也会展开。
+    /// 点击执行当前显示的项，悬停展开本组选项。
     #[allow(clippy::too_many_arguments)]
-    fn split_button(
+    fn flyout_trigger(
         &self,
         flyout: Flyout,
         main_id: &'static str,
@@ -618,89 +655,45 @@ impl CaptureView {
         enabled: bool,
         tip: SharedString,
         badge: Option<SharedString>,
-        on_main: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        action: Action,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = Palette::new(self.light_theme);
         let open = self.flyout.open() == Some(flyout);
         let root_id = flyout_root_id(flyout);
-        let chevron_id = match flyout {
-            Flyout::Tools(ToolGroup::Shape) => "group-shape-menu",
-            Flyout::Tools(ToolGroup::Line) => "group-line-menu",
-            Flyout::Tools(ToolGroup::Mark) => "group-mark-menu",
-            Flyout::Tools(ToolGroup::Text) => "group-text-menu",
-            Flyout::Tools(ToolGroup::Mosaic) => "group-mosaic-menu",
-            Flyout::Tools(ToolGroup::Eraser) => "group-eraser-menu",
-            Flyout::Recognize => "group-recognize-menu",
-        };
-        let main = div()
+        div()
             .relative()
-            .id(main_id)
+            .id(root_id)
             .group(BUTTON_GROUP)
-            .h_full()
-            .w(px(GROUP_WIDTH - 14.))
+            .size(px(TOOL_WIDTH))
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_l_md()
-            .when(enabled, |d| {
-                d.cursor_pointer().hover(move |s| s.bg(rgb(p.hover)))
+            .rounded_md()
+            .opacity(if enabled { 1. } else { 0.3 })
+            .bg(if active {
+                rgb(p.selected)
+            } else if open {
+                rgb(p.hover)
+            } else {
+                rgba(0)
             })
             .child(main_icon)
             .when_some(badge, |d, key| d.child(self.shortcut_badge(key)))
             .child(self.probe(main_id))
-            .when(!open, |d| {
-                d.tooltip(move |_, cx| cx.new(|_| Hint(tip.clone())).into())
-            })
-            .on_click(cx.listener(move |v, _, w, cx| {
-                if enabled {
-                    on_main(v, w, cx);
-                }
-            }));
-        let chevron = div()
-            .relative()
-            .id(chevron_id)
-            .h_full()
-            .w(px(14.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_r_md()
-            .bg(if open { rgb(p.hover) } else { rgba(0) })
-            .when(enabled, |d| {
-                d.cursor_pointer().hover(move |s| s.bg(rgb(p.hover)))
-            })
-            .child(
-                toolbar_icons::action(Icon::Chevron, if open { p.accent } else { p.muted })
-                    .size(px(10.)),
-            )
-            .child(self.probe(chevron_id))
-            .when(!open, |d| {
-                d.tooltip(move |_, cx| cx.new(|_| Hint(tr!("更多", "More").into())).into())
-            })
-            .on_click(cx.listener(move |v, _, _, cx| {
-                if enabled {
-                    v.toolbar_panel = ToolbarPanel::None;
-                    v.flyout.click(flyout);
-                    cx.notify();
-                }
-            }));
-        div()
-            .relative()
-            .id(root_id)
-            .h(px(32.))
-            .w(px(GROUP_WIDTH))
-            .flex_shrink_0()
-            .flex()
-            .rounded_md()
-            .opacity(if enabled { 1. } else { 0.3 })
-            .bg(if active { rgb(p.selected) } else { rgba(0) })
-            .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
-                v.flyout_root_hover(flyout, *hovered, cx)
-            }))
-            .child(main)
-            .child(chevron)
             .child(self.probe(root_id))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(rgb(if active { p.selected } else { p.hover })))
+                    .when(!open, |d| d.tooltip(ui_kit::tip(tip)))
+                    .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
+                        v.flyout_root_hover(flyout, *hovered, cx)
+                    }))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.perform(action, w, cx);
+                    }))
+            })
     }
     /// 当前宿主可用的识别项；贴图没有原位结果面板，只保留文字与二维码识别。
     pub(crate) fn recognize_modes(&self) -> impl Iterator<Item = RecognizeMode> + '_ {
@@ -722,7 +715,7 @@ impl CaptureView {
         let shown = self.shown_recognize_mode();
         let enabled = !self.processing;
         let tip: SharedString = shown.hint().get().into();
-        self.split_button(
+        self.flyout_trigger(
             Flyout::Recognize,
             "ocr",
             toolbar_icons::action(recognize_icon(shown), p.foreground),
@@ -730,7 +723,7 @@ impl CaptureView {
             enabled,
             tip,
             shown.key().map(SharedString::from),
-            move |v, w, cx| v.perform(Action::Recognize(shown), w, cx),
+            Action::Recognize(shown),
             cx,
         )
     }
@@ -753,7 +746,7 @@ impl CaptureView {
             &self.toolbar_config,
         )
         .into();
-        self.split_button(
+        self.flyout_trigger(
             Flyout::Tools(group),
             id,
             toolbar_icons::icon(shown, if active { p.accent } else { p.foreground }),
@@ -761,37 +754,44 @@ impl CaptureView {
             true,
             tip,
             shortcut,
-            move |v, w, cx| v.perform(Action::Tool(shown), w, cx),
+            Action::Tool(shown),
             cx,
         )
     }
     #[allow(clippy::too_many_arguments)]
-    fn flyout_row(
+    fn flyout_tile(
         &self,
         id: &'static str,
         icon: gpui::Svg,
         label: &'static str,
         key: Option<&'static str>,
         checked: bool,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        action: Action,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = Palette::new(self.light_theme);
-        ui_kit::menu_row(
-            p,
-            id,
-            Some(icon),
-            label,
-            key.map(|key| ui_kit::trailing_text(p, key)),
-            checked,
-            true,
-        )
-        .child(self.probe(id))
-        .on_click(cx.listener(move |v, _, w, cx| {
-            v.flyout.close();
-            on_click(v, w, cx);
-            cx.notify();
-        }))
+        let tip: SharedString =
+            key.map_or_else(|| label.into(), |key| format!("{label} · {key}").into());
+        div()
+            .relative()
+            .id(id)
+            .size(px(TOOL_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(if checked { rgb(p.selected) } else { rgba(0) })
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(if checked { p.selected } else { p.hover })))
+            .tooltip(ui_kit::tip(tip))
+            .child(icon)
+            .child(self.probe(id))
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.flyout.close();
+                v.perform(action, w, cx);
+                cx.notify();
+            }))
     }
     fn flyout_panel(
         &self,
@@ -802,26 +802,25 @@ impl CaptureView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = Palette::new(self.light_theme);
-        let width = match (flyout, crate::i18n::is_english()) {
-            (Flyout::Recognize, true) => 232.,
-            (_, true) => 196.,
-            (_, false) => 168.,
-        };
-        let mut rows = div().flex().flex_col().gap(px(2.));
+        let mut icons = div().w_full().flex().flex_wrap().gap(px(FLYOUT_GAP));
         let count = match flyout {
             Flyout::Recognize => {
                 let shown = self.shown_recognize_mode();
                 let mut count = 0;
                 for mode in self.recognize_modes() {
                     count += 1;
-                    let color = if mode == shown { p.accent } else { p.muted };
-                    rows = rows.child(self.flyout_row(
+                    let color = if mode == shown {
+                        p.accent
+                    } else {
+                        p.foreground
+                    };
+                    icons = icons.child(self.flyout_tile(
                         mode.id(),
                         toolbar_icons::action(recognize_icon(mode), color),
                         mode.label().get(),
                         mode.key(),
                         mode == shown,
-                        move |v, w, cx| v.perform(Action::Recognize(mode), w, cx),
+                        Action::Recognize(mode),
                         cx,
                     ));
                 }
@@ -833,25 +832,49 @@ impl CaptureView {
                 let mut count = 0;
                 for tool in group.options(smart) {
                     count += 1;
-                    let color = if tool == shown { p.accent } else { p.muted };
-                    rows = rows.child(self.flyout_row(
+                    let color = if tool == shown {
+                        p.accent
+                    } else {
+                        p.foreground
+                    };
+                    icons = icons.child(self.flyout_tile(
                         flyout_option_id(tool),
                         toolbar_icons::icon(tool, color),
                         tool.label(),
                         shortcut_hints::letter(tool, self.shortcut_context()),
                         tool == shown,
-                        move |v, w, cx| v.perform(Action::Tool(tool), w, cx),
+                        Action::Tool(tool),
                         cx,
                     ));
                 }
                 count
             }
         };
-        let height = count as f32 * ui_kit::MENU_ROW + (count as f32 - 1.) * 2. + 12.;
-        let rect = layout.flyout(anchor, (GROUP_WIDTH, 32.), width, height, properties);
-        self.panel("toolbar-flyout", rect)
-            .p(px(5.))
-            .overflow_y_scroll()
+        let ToolbarFlyout {
+            panel,
+            above,
+            tip_x,
+        } = layout.flyout(anchor, count, properties);
+        // 悬停范围跨过尖角和主栏内边距，移向图标时气泡保持展开。
+        let bridge = FLYOUT_TIP_HEIGHT + PRIMARY_PADDING_Y;
+        let body_y = if above { 0. } else { bridge };
+        let body = PanelRect {
+            x: 0.,
+            y: body_y,
+            ..panel
+        };
+        let tip_y = if above {
+            body.bottom() - 1.
+        } else {
+            body_y - FLYOUT_TIP_HEIGHT
+        };
+        div()
+            .id("toolbar-flyout-hover")
+            .absolute()
+            .left(px(panel.x))
+            .top(px(panel.y - body_y))
+            .w(px(panel.width))
+            .h(px(panel.height + bridge))
             .on_hover(cx.listener(|v, hovered: &bool, _, cx| {
                 if *hovered {
                     v.flyout.enter_panel();
@@ -860,8 +883,13 @@ impl CaptureView {
                     v.schedule_flyout(timer, cx);
                 }
             }))
-            .child(rows)
-            .child(self.probe("toolbar-flyout"))
+            .child(
+                self.panel("toolbar-flyout", body)
+                    .p(px(FLYOUT_PADDING))
+                    .child(icons)
+                    .child(self.probe("toolbar-flyout")),
+            )
+            .child(flyout_tip(tip_x, tip_y, above, p))
     }
     fn primary_toolbar(&self, layout: ToolbarLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.light_theme);
@@ -869,7 +897,7 @@ impl CaptureView {
         let mut bar = self
             .panel("primary-toolbar", origin)
             .px_2()
-            .py(px(7.))
+            .py(px(PRIMARY_PADDING_Y))
             .flex()
             .flex_wrap()
             .gap(px(2.))
@@ -1073,7 +1101,7 @@ impl CaptureView {
             }
             bar = bar.child(self.action_button(id, icon, hint, action, enabled, badge, cx));
             if id == "record-primary" {
-                // 识别、翻译、表格与二维码合为一个带下拉的按钮。
+                // 识别、翻译、表格与二维码共用一个按钮和悬停气泡。
                 bar = bar.child(self.separator()).child(self.recognize_button(cx));
             }
         }
@@ -1622,7 +1650,7 @@ impl CaptureView {
             .borrow()
             .get(self.toolbar_panel.anchor())
             .copied();
-        // 下拉对齐上一帧绘制的分组按钮；按钮由悬停或点击触发，必然已绘制过。
+        // 气泡对齐上一帧绘制的分组按钮。
         let flyout = self.flyout.open().and_then(|flyout| {
             self.ui_positions
                 .borrow()

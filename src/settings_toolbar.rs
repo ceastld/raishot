@@ -4,7 +4,7 @@ use crate::{
     settings_view::SettingsView,
     settings_widgets as widgets,
     toolbar_config::{tool_id, ToolbarConfig},
-    toolbar_groups::{shortcut_number, Slot},
+    toolbar_groups::{shortcut_number, Slot, TOOL_WIDTH},
     toolbar_icons::{self, Icon},
 };
 use gpui::{
@@ -269,13 +269,13 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// 与主栏同一组槽位：固定入口、分隔线，再是绘制按钮；分组带下拉箭头。
+    /// 与主栏同一组槽位：固定入口、分隔线，再是绘制按钮。
     fn toolbar_preview(&self, slots: &[Slot], width: f32, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
         let tile = |tool: Tool| {
             div()
-                .size(px(32.))
+                .size(px(TOOL_WIDTH))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -284,8 +284,8 @@ impl SettingsView {
                 .child(toolbar_icons::icon(tool, palette.foreground).size(px(18.)))
         };
         let mut items: Vec<(f32, AnyElement)> = vec![
-            (32., tile(Tool::Crop).into_any_element()),
-            (32., tile(Tool::Edit).into_any_element()),
+            (TOOL_WIDTH, tile(Tool::Crop).into_any_element()),
+            (TOOL_WIDTH, tile(Tool::Edit).into_any_element()),
             (
                 9.,
                 div()
@@ -297,22 +297,14 @@ impl SettingsView {
             ),
         ];
         for &slot in slots {
-            items.push(match slot {
-                Slot::Tool(tool) => (32., tile(tool).into_any_element()),
-                Slot::Group(group) => (
-                    42.,
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .child(tile(group.members()[0]))
-                        .child(toolbar_icons::action(Icon::Chevron, palette.muted).size(px(10.)))
-                        .into_any_element(),
-                ),
-            });
+            let tool = match slot {
+                Slot::Tool(tool) => tool,
+                Slot::Group(group) => group.members()[0],
+            };
+            items.push((TOOL_WIDTH, tile(tool).into_any_element()));
         }
         // 扣除卡片、预览与预览条的内边距和边框共 44。
-        let rows = wrap_rows(items, (width - 44.).max(32.), 4.);
+        let rows = wrap_rows(items, (width - 44.).max(TOOL_WIDTH), 4.);
         div()
             .px_3()
             .pt_4()

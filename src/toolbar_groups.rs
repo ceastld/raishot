@@ -1,14 +1,13 @@
-//! 主栏工具分组与数字快捷键：同类工具合并为一个带下拉的按钮，数字按可见槽位分配。
-//! 纯模型，不依赖 GPUI；渲染、布局宽度与按键解析读取同一组槽位，避免各自推算。
+//! 主栏工具分组与数字快捷键：同类工具合并为一个按钮，数字按可见槽位分配。
+//! 纯模型，不依赖 GPUI；按键解析与界面读取同一组槽位。
 use crate::{annotation::Tool, i18n::Text};
 use std::time::Duration;
 
-/// 普通按钮与分组按钮（主按钮 + 下拉箭头）的逻辑宽度。
+/// 主栏按钮的逻辑边长。
 pub(crate) const TOOL_WIDTH: f32 = 32.;
-pub(crate) const GROUP_WIDTH: f32 = 44.;
 /// 主栏拖拽把手宽度；渲染与布局宽度共用，避免把手加宽后末尾按钮折行。
 pub(crate) const GRIP_WIDTH: f32 = 14.;
-/// 悬停展开与离开收起的延时：快速掠过不弹出，移入下拉不闪断。
+/// 悬停展开与离开收起的延时：快速掠过不弹出，移入气泡不闪断。
 pub(crate) const HOVER_OPEN_DELAY: Duration = Duration::from_millis(60);
 pub(crate) const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(120);
 
@@ -105,12 +104,6 @@ pub(crate) enum Slot {
     Group(ToolGroup),
 }
 impl Slot {
-    pub(crate) fn width(self) -> f32 {
-        match self {
-            Self::Tool(_) => TOOL_WIDTH,
-            Self::Group(_) => GROUP_WIDTH,
-        }
-    }
     pub(crate) fn contains(self, tool: Tool) -> bool {
         match self {
             Self::Tool(own) => own == tool,
@@ -196,14 +189,14 @@ pub(crate) fn cycle(
     }
 }
 
-/// 主栏上带下拉的按钮：绘制工具组与识别。
+/// 主栏上悬停展开气泡的按钮：绘制工具组与识别。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flyout {
     Tools(ToolGroup),
     Recognize,
 }
 
-/// 识别下拉的各项；主按钮执行本次会话最近使用的一项（默认文字识别）。
+/// 识别气泡的各项；主按钮执行本次会话最近使用的一项（默认文字识别）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RecognizeMode {
     #[default]
@@ -286,13 +279,11 @@ impl RecognizeMode {
     }
 }
 
-/// 悬停展开状态机：进入按钮短暂停留后展开，离开按钮与下拉一段时间后收起；
-/// 点击箭头展开的下拉固定显示，直到再次点击、选择或点击空白处。
+/// 悬停展开状态机：进入按钮短暂停留后展开，离开按钮与气泡一段时间后收起。
 /// 每次进出都会让旧定时器失效，定时器触发时只按最新悬停状态求值。
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FlyoutHover {
     open: Option<Flyout>,
-    pinned: bool,
     pending: Option<Flyout>,
     over_root: Option<Flyout>,
     over_panel: bool,
@@ -301,9 +292,6 @@ pub(crate) struct FlyoutHover {
 impl FlyoutHover {
     pub(crate) fn open(&self) -> Option<Flyout> {
         self.open
-    }
-    pub(crate) fn pinned(&self) -> bool {
-        self.open.is_some() && self.pinned
     }
     fn timer(&mut self) -> (u64, Duration) {
         self.generation = self.generation.wrapping_add(1);
@@ -320,7 +308,7 @@ impl FlyoutHover {
         if self.open == Some(flyout) {
             return None;
         }
-        if !allowed || (self.pinned && self.open.is_some()) {
+        if !allowed {
             return None;
         }
         self.pending = Some(flyout);
@@ -333,14 +321,14 @@ impl FlyoutHover {
         if self.pending == Some(flyout) {
             self.pending = None;
         }
-        (self.open.is_some() && !self.pinned).then(|| self.timer())
+        self.open.is_some().then(|| self.timer())
     }
     pub(crate) fn enter_panel(&mut self) {
         self.over_panel = true;
     }
     pub(crate) fn leave_panel(&mut self) -> Option<(u64, Duration)> {
         self.over_panel = false;
-        (self.open.is_some() && !self.pinned).then(|| self.timer())
+        self.open.is_some().then(|| self.timer())
     }
     /// 返回是否需要重绘。
     pub(crate) fn fire(&mut self, generation: u64) -> bool {
@@ -350,34 +338,20 @@ impl FlyoutHover {
         if let Some(pending) = self.pending.take() {
             if self.over_root == Some(pending) {
                 self.open = Some(pending);
-                self.pinned = false;
                 self.over_panel = false;
                 return true;
             }
         }
-        if self.open.is_some() && !self.pinned && self.over_root != self.open && !self.over_panel {
+        if self.open.is_some() && self.over_root != self.open && !self.over_panel {
             self.open = None;
             return true;
         }
         false
     }
-    /// 点击下拉箭头：悬停展开的下拉转为固定；已固定的再次点击收起。
-    pub(crate) fn click(&mut self, flyout: Flyout) {
-        self.pending = None;
-        self.generation = self.generation.wrapping_add(1);
-        if self.open == Some(flyout) && self.pinned {
-            self.open = None;
-            self.pinned = false;
-        } else {
-            self.open = Some(flyout);
-            self.pinned = true;
-        }
-    }
-    /// 返回之前是否有展开的下拉。
+    /// 返回之前是否有展开的气泡。
     pub(crate) fn close(&mut self) -> bool {
         self.pending = None;
         self.over_panel = false;
-        self.pinned = false;
         self.generation = self.generation.wrapping_add(1);
         self.open.take().is_some()
     }
@@ -533,7 +507,7 @@ mod tests {
         let (generation, _) = hover.enter_root(shape, true).unwrap();
         assert!(hover.fire(generation));
         assert_eq!(hover.open(), Some(shape));
-        // 从按钮移入下拉：中间的离开不收起。
+        // 从按钮移入气泡：中间的离开不收起。
         let (generation, delay) = hover.leave_root(shape).unwrap();
         assert_eq!(delay, HOVER_CLOSE_DELAY);
         hover.enter_panel();
@@ -555,23 +529,19 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_flyout_click_pins_hover_and_pinned_ignores_leave() {
+    fn toolbar_flyout_action_dismisses_both_pending_and_visible_options() {
         let shape = Flyout::Tools(ToolGroup::Shape);
         let mut hover = FlyoutHover::default();
+        let (stale, _) = hover.enter_root(shape, true).unwrap();
+        assert!(!hover.close());
+        assert!(!hover.fire(stale));
+        assert_eq!(hover.open(), None);
+
         let (generation, _) = hover.enter_root(shape, true).unwrap();
         assert!(hover.fire(generation));
-        // 悬停展开后点击箭头：转为固定，不因离开而收起。
-        hover.click(shape);
         assert_eq!(hover.open(), Some(shape));
-        assert!(hover.leave_root(shape).is_none());
-        assert!(hover
-            .enter_root(Flyout::Tools(ToolGroup::Mark), true)
-            .is_none());
-        assert_eq!(hover.open(), Some(shape));
-        hover.click(shape);
-        assert_eq!(hover.open(), None);
-        hover.click(Flyout::Tools(ToolGroup::Mark));
         assert!(hover.close());
+        assert_eq!(hover.open(), None);
         assert!(!hover.close());
     }
 

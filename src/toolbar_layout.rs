@@ -1,5 +1,14 @@
 //! 工具栏布局与临时面板状态；只使用逻辑坐标，不依赖 GPUI。
-use crate::{annotation::Tool, geometry::Rect, toolbar_groups::Slot};
+use crate::{
+    annotation::Tool,
+    geometry::Rect,
+    toolbar_groups::{Slot, TOOL_WIDTH},
+};
+
+pub(crate) const FLYOUT_PADDING: f32 = 4.;
+pub(crate) const FLYOUT_GAP: f32 = 3.;
+pub(crate) const FLYOUT_TIP_WIDTH: f32 = 14.;
+pub(crate) const FLYOUT_TIP_HEIGHT: f32 = 8.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolbarPanel {
@@ -151,6 +160,14 @@ impl PanelRect {
     pub fn bottom(self) -> f32 {
         self.y + self.height
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ToolbarFlyout {
+    pub panel: PanelRect,
+    pub above: bool,
+    /// 尖角相对气泡左缘的横坐标。
+    pub tip_x: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -454,48 +471,61 @@ impl ToolbarLayout {
         }
     }
 
-    /// 主栏按钮的下拉：左缘对齐按钮，按候选顺序取第一个放得下的位置，尽量不遮挡两级栏。
-    /// 有二级栏时：贴主栏朝选区一侧 → 二级栏外侧 → 覆盖二级栏；没有时先朝远离选区一侧。
-    /// `anchor` 为按钮中心，`button` 为按钮逻辑宽高，`properties` 为二级栏是否显示。
-    pub fn flyout(
+    /// 气泡对准分组按钮，优先展开在上方，避开两级栏。极窄显示器上允许图标换行。
+    pub(crate) fn flyout(
         &self,
         anchor: (f32, f32),
-        button: (f32, f32),
-        width: f32,
-        height: f32,
+        count: usize,
         properties: bool,
-    ) -> PanelRect {
-        let width = width.min((self.monitor.width - 24.).max(64.));
-        let height = height.min((self.monitor.height - 24.).max(48.));
-        let x = (anchor.0 - button.0 / 2.).clamp(
-            self.monitor.x + 12.,
-            (self.monitor.right() - width - 12.).max(self.monitor.x + 12.),
-        );
+    ) -> ToolbarFlyout {
+        let left = self.monitor.x + 12.;
+        let right = self.monitor.right() - 12.;
         let top = self.monitor.y + 12.;
         let bottom = self.monitor.bottom() - 12.;
-        let above = self.primary.y - 4. - height;
-        let below = self.primary.bottom() + 4.;
-        // inner 朝选区，outer 朝二级栏；beyond 越过二级栏放在整组外侧。
-        let (inner, outer, beyond) = if self.properties_above {
-            (below, above, self.properties.y - 8. - height)
-        } else {
-            (above, below, self.properties.bottom() + 8.)
+        let insets = 2. * (FLYOUT_PADDING + 1.);
+        let step = TOOL_WIDTH + FLYOUT_GAP;
+        let count = count.max(1);
+        let columns = (((right - left - insets + FLYOUT_GAP) / step) as usize).clamp(1, count);
+        let size = |items| items as f32 * step - FLYOUT_GAP + insets;
+        let width = size(columns);
+        let height = size(count.div_ceil(columns));
+        let x = (anchor.0 - width / 2.).clamp(left, (right - width).max(left));
+        let upper = (self.primary.y - FLYOUT_TIP_HEIGHT - height, true);
+        let lower = (self.primary.bottom() + FLYOUT_TIP_HEIGHT, false);
+        // 主栏换行时先贴近按钮所在行，减少气泡与按钮之间隔着的控件。
+        let candidates =
+            if self.primary.height > 48. && anchor.1 > self.primary.y + self.primary.height / 2. {
+                [lower, upper]
+            } else {
+                [upper, lower]
+            };
+        let fits = |y| y >= top && y + height <= bottom;
+        let clear = |y| {
+            !properties
+                || x + width <= self.properties.x
+                || x >= self.properties.right()
+                || y + height <= self.properties.y
+                || y >= self.properties.bottom()
         };
-        let candidates = if properties {
-            [inner, beyond, outer]
-        } else {
-            [outer, inner, outer]
-        };
-        let y = candidates
+        let (y, above) = candidates
             .into_iter()
-            .find(|&y| y >= top && y + height <= bottom)
-            .unwrap_or(outer)
-            .clamp(top, (bottom - height).max(top));
-        PanelRect {
-            x,
-            y,
-            width,
-            height,
+            .find(|&(y, _)| fits(y) && clear(y))
+            .or_else(|| candidates.into_iter().find(|&(y, _)| fits(y)))
+            .unwrap_or(if self.primary.y - top >= bottom - self.primary.bottom() {
+                upper
+            } else {
+                lower
+            });
+        let tip_inset = FLYOUT_TIP_WIDTH / 2. + 4.;
+        ToolbarFlyout {
+            panel: PanelRect {
+                x,
+                y: y.clamp(top, (bottom - height).max(top)),
+                width,
+                height,
+            },
+            above,
+            tip_x: (anchor.0 - x).clamp(tip_inset, width - tip_inset),
         }
     }
 }
@@ -527,7 +557,7 @@ fn reserved_property_height(budget: f32) -> f32 {
 }
 
 fn primary_items(slots: &[Slot], fixed_controls: bool) -> Vec<f32> {
-    use crate::toolbar_groups::{GRIP_WIDTH, GROUP_WIDTH, TOOL_WIDTH};
+    use crate::toolbar_groups::GRIP_WIDTH;
     let mut items = Vec::with_capacity(slots.len() + 15);
     items.push(GRIP_WIDTH); // 拖拽把手
                             // 截图用一个鼠标模式切换项；图片编辑保留独立 Crop/Edit。
@@ -535,9 +565,8 @@ fn primary_items(slots: &[Slot], fixed_controls: bool) -> Vec<f32> {
         TOOL_WIDTH,
         if fixed_controls { 2 } else { 1 },
     ));
-    // 分组按钮带下拉箭头，比单个工具宽。
-    items.extend(slots.iter().map(|slot| slot.width()));
-    // 撤销/重做 | 长截图/录屏 | 识别（带下拉） | 贴图/保存/取消/完成；
+    items.extend(std::iter::repeat_n(TOOL_WIDTH, slots.len()));
+    // 撤销/重做 | 长截图/录屏 | 识别 | 贴图/保存/取消/完成；
     // 不受绘制工具配置影响。
     items.extend([9., TOOL_WIDTH, TOOL_WIDTH]);
     if fixed_controls {
@@ -545,15 +574,7 @@ fn primary_items(slots: &[Slot], fixed_controls: bool) -> Vec<f32> {
         items.push(TOOL_WIDTH);
     }
     items.extend([
-        9.,
-        TOOL_WIDTH,
-        TOOL_WIDTH,
-        9.,
-        GROUP_WIDTH,
-        9.,
-        TOOL_WIDTH,
-        TOOL_WIDTH,
-        TOOL_WIDTH,
+        9., TOOL_WIDTH, TOOL_WIDTH, 9., TOOL_WIDTH, 9., TOOL_WIDTH, TOOL_WIDTH, TOOL_WIDTH,
         TOOL_WIDTH,
     ]);
     items
@@ -832,8 +853,8 @@ mod tests {
     fn configurable_tools_keep_fixed_actions_and_sanitize_counts() {
         let monitor = Rect::full(1920, 1080);
         let empty = ToolbarLayout::new_with_tools(monitor, monitor, 1., None, Tool::Crop, &[]);
-        // 识别与图片翻译合为一个带下拉的识别按钮，固定区比两个独立按钮窄 22。
-        assert_eq!(empty.primary.width, 496.);
+        // 识别模式共用一个主栏按钮。
+        assert_eq!(empty.primary.width, 484.);
         assert_eq!(empty.primary.height, 48.);
         let invalid = ToolbarLayout::new_with_tools(
             monitor,
@@ -843,7 +864,7 @@ mod tests {
             Tool::Crop,
             &separate(&[Tool::Crop, Tool::Pen, Tool::Edit, Tool::Pen]),
         );
-        assert_eq!(invalid.primary.width, 530.);
+        assert_eq!(invalid.primary.width, 518.);
         let defaults = ToolbarLayout::new_with_tools(
             monitor,
             monitor,
@@ -852,7 +873,7 @@ mod tests {
             Tool::Crop,
             &separate(&crate::toolbar_config::DEFAULT_TOOLS),
         );
-        assert_eq!(defaults.primary.width, 734.);
+        assert_eq!(defaults.primary.width, 722.);
         assert_eq!(defaults.primary.height, 48.);
         assert_eq!(
             defaults.primary.width,
@@ -860,7 +881,7 @@ mod tests {
                 &crate::toolbar_config::DEFAULT_TOOLS
             )),
         );
-        // 默认合并：形状/线条/标记/文字/打码/橡皮擦各一组；六个下拉箭头各加 12，少一个按钮。
+        // 默认合并后少一个按钮，分组与普通按钮同宽。
         let grouped = ToolbarLayout::new_with_tools(
             monitor,
             monitor,
@@ -869,7 +890,7 @@ mod tests {
             Tool::Crop,
             &crate::toolbar_config::ToolbarConfig::default().slots(),
         );
-        assert_eq!(grouped.primary.width, 734. - 34. + 72.);
+        assert_eq!(grouped.primary.width, 722. - 34.);
         assert_eq!(
             ToolbarLayout::new(monitor, monitor, 1., None, Tool::Crop)
                 .primary
@@ -886,8 +907,8 @@ mod tests {
         let capture =
             ToolbarLayout::new_capture_with_tools(monitor, monitor, 1., None, Tool::Crop, tools);
         assert_eq!(image.primary.width - capture.primary.width, 68.);
-        assert_eq!(image.primary.width, 734.);
-        assert_eq!(capture.primary.width, 666.);
+        assert_eq!(image.primary.width, 722.);
+        assert_eq!(capture.primary.width, 654.);
         let narrow = Rect::full(701, 1080);
         let image = ToolbarLayout::new_with_tools(narrow, narrow, 1., None, Tool::Edit, tools);
         let capture =
@@ -1042,13 +1063,9 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_flyout_avoids_both_bars_before_covering_properties() {
+    fn toolbar_flyout_prefers_above_and_flips_at_top_or_when_properties_block_it() {
         let monitor = Rect::full(1920, 1080);
-        let overlaps = |a: PanelRect, b: PanelRect| {
-            a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
-        };
-        // 二级栏在下：朝选区（上方）贴主栏展开，不压两级栏。
-        let below = ToolbarLayout::new(
+        let mut layout = ToolbarLayout::new(
             monitor,
             Rect {
                 x: 300,
@@ -1060,62 +1077,47 @@ mod tests {
             None,
             Tool::Rectangle,
         );
-        assert!(!below.properties_above);
-        let anchor = (below.primary.x + 60., below.primary.y + 24.);
-        let menu = below.flyout(anchor, (44., 32.), 180., 200., true);
-        assert_eq!(menu.x, anchor.0 - 22.);
-        assert_eq!(menu.bottom(), below.primary.y - 4.);
-        assert!(!overlaps(menu, below.properties));
-        // 没有二级栏时仍朝远离选区一侧。
-        let bare = below.flyout(anchor, (44., 32.), 180., 200., false);
-        assert_eq!(bare.y, below.primary.bottom() + 4.);
-        // 选区贴近屏幕顶端、上方放不下：放到二级栏外侧。
-        let top = ToolbarLayout::new(
-            monitor,
-            Rect {
-                x: 300,
-                y: 10,
-                width: 1200,
-                height: 150,
-            },
-            1.,
-            None,
-            Tool::Rectangle,
-        );
-        assert!(!top.properties_above);
-        let anchor = (top.primary.x + 60., top.primary.y + 24.);
-        let menu = top.flyout(anchor, (44., 32.), 180., 200., true);
-        assert_eq!(menu.y, top.properties.bottom() + 8.);
-        assert!(!overlaps(menu, top.primary) && !overlaps(menu, top.properties));
-        // 二级栏在上：朝选区（下方）展开。
-        let above = ToolbarLayout::new(
-            monitor,
-            Rect {
-                x: 300,
-                y: 700,
-                width: 1200,
-                height: 300,
-            },
-            1.,
-            None,
-            Tool::Rectangle,
-        );
-        assert!(above.properties_above);
-        let anchor = (above.primary.x + 60., above.primary.y + 24.);
-        let menu = above.flyout(anchor, (44., 32.), 180., 200., true);
-        assert_eq!(menu.y, above.primary.bottom() + 4.);
-        assert!(!overlaps(menu, above.properties));
-        // 屏幕边缘：左右上下都夹紧在显示器内。
-        for scale in [1., 1.25, 2., 3.] {
-            let layout = ToolbarLayout::new(monitor, monitor, scale, Some((-50., 0.)), Tool::Crop);
-            let anchor = (layout.primary.x, layout.primary.y + 24.);
-            for properties in [true, false] {
-                let menu = layout.flyout(anchor, (44., 32.), 180., 260., properties);
-                assert!(menu.x >= 12. && menu.y >= 12.);
-                assert!(menu.right() <= 1920. / scale - 12.);
-                assert!(menu.bottom() <= 1080. / scale - 12.);
-            }
+        let anchor = (layout.primary.right() - 60., layout.primary.y + 24.);
+        let bubble = layout.flyout(anchor, 6, true);
+        assert!(bubble.above);
+        assert_eq!((bubble.panel.width, bubble.panel.height), (217., 42.));
+        assert_eq!(bubble.panel.x + bubble.tip_x, anchor.0);
+        assert_eq!(bubble.panel.bottom() + FLYOUT_TIP_HEIGHT, layout.primary.y);
+
+        layout.properties.y = layout.primary.y - layout.properties.height - 8.;
+        let bubble = layout.flyout(anchor, 6, true);
+        assert!(!bubble.above);
+        assert_eq!(bubble.panel.y - FLYOUT_TIP_HEIGHT, layout.primary.bottom());
+
+        layout.primary.y = 12.;
+        let bubble = layout.flyout((anchor.0, layout.primary.y + 24.), 6, false);
+        assert!(!bubble.above);
+        assert_eq!(bubble.panel.y - FLYOUT_TIP_HEIGHT, layout.primary.bottom());
+    }
+
+    #[test]
+    fn toolbar_flyout_clamps_to_negative_monitor_edges_and_wraps_on_narrow_screens() {
+        let monitor = PanelRect {
+            x: -640. / 3.,
+            y: -105. / 3.,
+            width: 640. / 3.,
+            height: 2400. / 3.,
+        };
+        let layout = ToolbarLayout::place(monitor, monitor, Some((-400., 100.)), Tool::Rectangle);
+        for anchor_x in [layout.primary.x + 16., layout.primary.right() - 16.] {
+            let bubble = layout.flyout((anchor_x, layout.primary.y + 24.), 6, false);
+            assert_eq!((bubble.panel.width, bubble.panel.height), (182., 77.));
+            assert!(bubble.panel.x >= layout.monitor.x + 12.);
+            assert!(bubble.panel.right() <= layout.monitor.right() - 12.);
+            assert!(bubble.panel.y >= layout.monitor.y + 12.);
+            assert!(bubble.panel.bottom() <= layout.monitor.bottom() - 12.);
+            assert!((bubble.panel.x + bubble.tip_x - anchor_x).abs() < 0.01);
         }
+
+        assert!(layout.primary.height > 48.);
+        let center_x = layout.primary.x + layout.primary.width / 2.;
+        let bubble = layout.flyout((center_x, layout.primary.bottom() - 24.), 6, false);
+        assert!(!bubble.above);
     }
 
     #[test]
