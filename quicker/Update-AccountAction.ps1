@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-预览或更新已有 V2 账号动作；Quicker 下次同步拉取。不会公开分享动作。
+预览或更新已有 V2 账号动作。仅 -Apply -Publish 一起使用时更新已有分享。
 .PARAMETER MetadataOnly
 仅更新外观和右键菜单，保留现有依赖版本、变量和执行步骤。
 .PARAMETER UpdateIcon
@@ -15,12 +15,59 @@ param(
     [string]$QuickerCli = '',
     [switch]$MetadataOnly,
     [switch]$UpdateIcon,
-    [switch]$Apply
+    [switch]$Apply,
+    [ValidateSet('Auto', 'Api', 'Cli')][string]$Backend = 'Auto',
+    [guid]$SharedActionId,
+    [string]$ChangeLog,
+    [switch]$Publish,
+    [string]$ExpectedPlan
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ActionSource.ps1')
 if (-not [IO.Path]::IsPathRooted($SourceDirectory)) { $SourceDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) $SourceDirectory }
 $taskSource = Get-RustShotActionSource -SourceDirectory $SourceDirectory
+$taskApiOptions = $Publish -or $SharedActionId -or $ChangeLog -or $ExpectedPlan
+if ($Backend -eq 'Cli' -and $taskApiOptions) { throw '分享和计划校验只支持 Api。' }
+if ($Backend -eq 'Api' -or ($Backend -eq 'Auto' -and ($taskApiOptions -or ($env:QUICKER_ACCOUNT_TOKEN -and !$QuickerCli)))) {
+    if (!$env:QUICKER_ACCOUNT_TOKEN -or $env:QUICKER_ACCOUNT_TOKEN -match '[\s,]') { throw '请设置 QUICKER_ACCOUNT_TOKEN 账号访问令牌。' }
+    if ($Publish -and (!$Apply -or !$SharedActionId -or [string]::IsNullOrWhiteSpace($ChangeLog))) {
+        throw '更新已有分享需要 -Apply -Publish -SharedActionId 和 -ChangeLog。'
+    }
+    $taskServer = $env:QUICKER_NEXT_SERVER ?? 'http://127.0.0.1:5088'
+    if ($taskServer -notmatch '^http://127\.0\.0\.1:[0-9]{1,5}$') { throw '请使用本机 Quicker Next 服务地址 http://127.0.0.1:端口。' }
+    $taskAction = @{
+        actionId = $ActionId.ToString()
+        requireVariables = @{ package_name = 'cea.rustshot' }
+        presentation = @{ title = $taskSource.Info.title; description = $taskSource.Info.description }
+        contextMenuData = $taskSource.Info.contextMenuData
+    }
+    if ($UpdateIcon) { $taskAction.presentation.icon = $taskSource.Info.icon }
+    if ($SharedActionId) { $taskAction.sharedActionId = $SharedActionId.ToString() }
+    if (!$MetadataOnly) {
+        $taskAction.variables = @(foreach ($taskVariable in $taskSource.Data.variables) {
+            $taskDefinition = @{
+                key = $taskVariable.key
+                defaultValue = [string]$taskVariable.default
+                isLocked = [bool]$taskVariable.isLocked
+                preserveDefault = $taskVariable.key -eq 'launch_mode'
+            }
+            if ($taskVariable.desc) { $taskDefinition.desc = $taskVariable.desc }
+            $taskDefinition
+        })
+        $taskAction.steps = @(ConvertTo-RustShotNativeSteps -Steps $taskSource.Data.steps -SourceRoot $taskSource.Root)
+    }
+    $taskMode = if ($Publish) { 'publish' } elseif ($Apply) { 'apply' } else { 'preview' }
+    $taskRequest = @{ mode = $taskMode; actions = @($taskAction) }
+    if ($ChangeLog) { $taskRequest.changeLog = $ChangeLog }
+    if ($ExpectedPlan) { $taskRequest.expectedPlan = $ExpectedPlan }
+    $taskResponse = Invoke-RestMethod -Method Post -Uri "$taskServer/api/v1/actions/update" -NoProxy -MaximumRedirection 0 -TimeoutSec 120 -SkipHttpErrorCheck -StatusCodeVariable taskStatus -Headers @{ Authorization = "Bearer $env:QUICKER_ACCOUNT_TOKEN" } -ContentType 'application/json; charset=utf-8' -Body ($taskRequest | ConvertTo-Json -Depth 70 -Compress)
+    if ($taskStatus -ne 200 -or $taskResponse.mode -cne $taskMode -or $taskResponse.actions[0].actionId -ne $ActionId.ToString() -or
+        ($Publish -and $taskResponse.published[0].id -ne $SharedActionId.ToString())) {
+        throw "V2 更新未确认 (HTTP $taskStatus)。$($taskResponse.error) $($taskResponse.progress | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $taskResponse | ConvertTo-Json -Depth 10
+    return
+}
 $taskCli = Resolve-RustShotQuickerCli -QuickerCli $QuickerCli
 $taskOutput = [IO.Path]::GetFullPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($taskOutput)

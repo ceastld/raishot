@@ -8,7 +8,24 @@
 
 动作使用 `raishot.exe`／`raishot-gpui.exe`／`raishot-cli.exe`，导入文件为 `RaiShot.v1.json`／`RaiShot.qka`。升级前请正常退出旧托盘，再点击动作启动新版；V2 账号动作更新后由客户端同步拉取。开发验证可显式使用 `-DevDirectory`。
 
-维护已有 V2 账号动作使用 `Update-AccountAction.ps1`：默认导出与预检，显式 `-Apply` 才写入账号同步服务器，之后由 Quicker 同步拉取；`-MetadataOnly` 仅同步外观和右键菜单，适合新包发布前改名。新草稿仍使用原生 MCP；V1 保留 `install-quicker-action.ps1 -Backend V1 -WorkspaceRoot <工作区>` 适配。
+维护已有 V2 账号动作使用 `Update-AccountAction.ps1`。默认预览，显式 `-Apply` 才写回账号，之后由 Quicker 同步拉取。`-MetadataOnly` 仅同步外观和右键菜单，适合新包发布前改名。新草稿仍使用原生 MCP，V1 保留 `install-quicker-action.ps1 -Backend V1 -WorkspaceRoot <工作区>` 适配。
+
+**用令牌更新已有 V2 动作及分享**
+
+在本机启动 Quicker Next 的 `npm start`，用凭据管理器注入 `QUICKER_ACCOUNT_TOKEN` 账号访问令牌。默认服务为 `http://127.0.0.1:5088`。也可用 `node cli.mjs serve --api-only` 启动独立接口，调用端设置 `$env:QUICKER_NEXT_SERVER = 'http://127.0.0.1:5089'`。此方式无需 Quicker.exe，也不导出账号正文。
+
+下例在 RaiShot 项目根执行，`$actionId` 为账号里的动作 ID，`$shareId` 为已有分享 ID，`$notes` 为本次更新日志。
+
+```powershell
+$params = @{ Backend = 'Api'; ActionId = $actionId; SharedActionId = $shareId; ChangeLog = $notes }
+$preview = ./quicker/Update-AccountAction.ps1 @params | ConvertFrom-Json
+$preview.items
+$preview.actions
+# 确认依赖已可下载且预览正确后，写回账号并更新已有分享
+./quicker/Update-AccountAction.ps1 @params -Apply -Publish -ExpectedPlan $preview.plan
+```
+
+仅改账号可省略分享 ID 和更新日志，使用 `-Apply`。脚本核对 `package_name`、合并变量、保留已有 `launch_mode` 和用户图标。显式 `-UpdateIcon` 才采用源图标。分享页原有文案与可见范围保持不变。发布失败时账号可能已经写回，先核对返回的进度和远端版本。无令牌时普通账号操作仍可使用旧 CLI，`-Backend Cli` 可显式选择它。API 调用失败后不会切换后端。
 
 更新已有动作默认保留用户当前图标；显式传入 `-UpdateIcon` 才替换为动作源的图标。新建动作直接使用动作源图标。
 
