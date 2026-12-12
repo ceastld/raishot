@@ -163,6 +163,7 @@ fn memory_settings(
             window, cx,
         ),
         tab: SettingsTab::default(),
+        update: Default::default(),
         toolbar_config: crate::toolbar_config::ToolbarConfig::default(),
         autostart: Err("memory-only history probe".into()),
         status: String::new(),

@@ -57,6 +57,18 @@ git push origin vX.Y.Z
 
 标签触发 Release 工作流。它先确认标签版本、Cargo 产品版本一致，且 changelog 中存在对应条目，再并行执行 CI 验证与 Release 构建打包。两边通过后创建 Release 草稿，上传安装包、便携包及各自的校验文件，最后将草稿发布。
 
+## 同步检查更新清单
+
+客户端优先读取 [RaiShot 公开版本清单](https://update.alinko.cc/raishot/version.json)。清单无效、不可用或版本未高于本机时，会查询 [GitHub 最新正式 Release](https://github.com/ceastld/raishot/releases/latest)。客户端按三段数字比较版本，并校验产品身份、正式发行状态与官方附件地址。
+
+用户选择更新后，客户端重新确认选中的版本，对照发布附件的 SHA-256 和清单中的长度、摘要校验便携 ZIP。普通目录通过安装助手替换受管文件，保留用户数据和安装器登记。版本目录另行核对包内文件名、长度和摘要，保留动作包标识。若更改发布包内容，需同步核对两种安装路径允许的文件集合。新版托盘完成初始化后写入版本回执，启动失败或等待超过 45 秒时尝试回退。
+
+可用 `cargo test --locked --lib update_public_package_download_and_verify -- --ignored` 从公开清单下载当前正式包，验证版本目录的解压与校验流程。测试只在临时目录准备文件，不启动下载的程序。正式发版前仍需在真实桌面验证更新前后的托盘、快捷键和开机启动项。
+
+GitHub Release 和四个附件公开后，工作流向 [版本清单服务](https://github.com/ceastld/app-updates) 发送 `release-published` 通知。服务校验安装包、便携包及各自的 SHA-256 附件后，再生成并部署版本清单。通知使用 RaiShot 仓库的 `APP_UPDATES_DISPATCH_TOKEN` Secret，凭据只需对清单仓库具有 Contents 写权限。缺少凭据时，工作流会提示，客户端可从 GitHub 查询。
+
+通知可重跑对应的失败任务，也可在清单仓库手动运行部署工作流，选择 `product=raishot` 同步已经公开的最新正式版本。
+
 ## 同步发布 Quicker 动作
 
 GitHub Release 不会自动发布 Quicker 依赖或更新动作；需要另外完成以下步骤。动作源、维护脚本与分享链接见 [Quicker 集成](../quicker/README.md)。

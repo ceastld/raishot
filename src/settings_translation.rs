@@ -720,6 +720,19 @@ impl SettingsView {
         })
         .detach();
     }
+    pub(super) fn translation_has_changes(&self, cx: &App) -> bool {
+        let fields = &self.translation_fields;
+        fields.is_composing(cx)
+            || (fields.editing.is_some() && self.profile_dirty(cx))
+            || fields.read_image(cx).changed(&self.preferences)
+            || (fields.custom_target
+                && fields.target.read(cx).text()
+                    != match Target::of(&self.preferences.translate_target) {
+                        Target::Other(value) => value,
+                        _ => "",
+                    })
+    }
+
     /// 展开项与已保存值不同（新增时为填了任何内容）才可保存。
     fn profile_dirty(&self, cx: &App) -> bool {
         let mut draft = self.translation_fields.read_profile(cx);

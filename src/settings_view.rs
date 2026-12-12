@@ -35,6 +35,8 @@ mod titlebar;
 use main_page::MainPage;
 #[path = "settings_translation.rs"]
 mod translation;
+#[path = "settings_update.rs"]
+mod update;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
@@ -46,9 +48,10 @@ pub(crate) enum SettingsTab {
     Hotkeys,
     Save,
     Toolbar,
+    About,
 }
 impl SettingsTab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::General,
         Self::Capture,
         Self::Pin,
@@ -56,6 +59,7 @@ impl SettingsTab {
         Self::Hotkeys,
         Self::Save,
         Self::Toolbar,
+        Self::About,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -66,6 +70,7 @@ impl SettingsTab {
             Self::Hotkeys => "settings-tab-hotkeys",
             Self::Save => "settings-tab-save",
             Self::Toolbar => "settings-tab-toolbar",
+            Self::About => "settings-tab-about",
         }
     }
     fn title(self) -> &'static str {
@@ -77,6 +82,7 @@ impl SettingsTab {
             Self::Hotkeys => tr!("快捷键", "Hotkeys"),
             Self::Save => tr!("保存", "Save"),
             Self::Toolbar => tr!("工具栏", "Toolbar"),
+            Self::About => tr!("关于与更新", "About & updates"),
         }
     }
     fn description(self) -> &'static str {
@@ -106,6 +112,7 @@ impl SettingsTab {
                 "截图与贴图共用的工具及排列顺序",
                 "Tools and their order, shared by captures and pins"
             ),
+            Self::About => tr!("版本信息与正式发布", "Version and stable releases"),
         }
     }
     fn icon(self) -> Icon {
@@ -117,6 +124,7 @@ impl SettingsTab {
             Self::Hotkeys => Icon::Keyboard,
             Self::Save => Icon::Save,
             Self::Toolbar => Icon::Toolbar,
+            Self::About => Icon::Refresh,
         }
     }
     pub(crate) fn for_control(id: &str) -> Option<Self> {
@@ -136,6 +144,8 @@ impl SettingsTab {
             Some(Self::Save)
         } else if id.starts_with("toolbar-") {
             Some(Self::Toolbar)
+        } else if id.starts_with("settings-update-") {
+            Some(Self::About)
         } else if id.starts_with("settings-ocr-profile-")
             || matches!(
                 id,
@@ -159,6 +169,7 @@ pub struct SettingsView {
     pub(crate) toolbar_config: ToolbarConfig,
     pub(crate) autostart: std::result::Result<crate::autostart::AutostartState, String>,
     pub(crate) status: String,
+    update: update::UpdateSettings,
     pub(crate) hotkey_focus: FocusHandle,
     pub(crate) recording_hotkey: bool,
     pub(crate) recording_hotkey_target: crate::hotkey::HotkeyTarget,
@@ -188,6 +199,10 @@ pub struct SettingsView {
     pub(crate) toast: status::StatusToast,
 }
 impl SettingsView {
+    pub(crate) fn notify_update_check() {
+        instance::notify_update_check();
+    }
+
     pub(crate) fn activate_existing(page: Option<MainPage>) -> Result<bool> {
         instance::activate_existing(page)
     }
@@ -297,6 +312,7 @@ impl SettingsView {
                                 crate::theme::set_mode(latest.theme, cx);
                                 crate::i18n::apply(latest.language);
                                 v.refresh_autostart();
+                                v.update.refresh();
                                 cx.notify();
                             }
                             if !window.is_window_active() && v.recording_hotkey {
@@ -326,6 +342,7 @@ impl SettingsView {
                         toolbar_config: ToolbarConfig::load(),
                         autostart: crate::autostart::state().map_err(|error| error.to_string()),
                         status: native_status,
+                        update: update::UpdateSettings::default(),
                         hotkey_focus,
                         recording_hotkey: false,
                         recording_hotkey_target: crate::hotkey::HotkeyTarget::Capture,
@@ -352,10 +369,17 @@ impl SettingsView {
                 })
             },
         )?;
-        let registration = settings.update(cx, |view, window, _| -> Result<()> {
+        let registration = settings.update(cx, |view, window, cx| -> Result<()> {
+            let weak = cx.weak_entity();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |view, _| !view.update.handing_off())
+                    .unwrap_or(true)
+            });
             view._instance = Some(instance::WindowRegistration::new(
                 crate::gpui_capture::hwnd(window),
             )?);
+            // 注册前完成的检查不会投递窗口通知。
+            view.update.refresh();
             Ok(())
         })?;
         if let Err(error) = registration {
@@ -372,6 +396,10 @@ impl SettingsView {
                 .timer(std::time::Duration::from_millis(250))
                 .await;
             let alive = this.update_in(cx, |view: &mut Self, window, cx| {
+                if instance::take_update_changed(hwnd) {
+                    view.update.refresh();
+                    cx.notify();
+                }
                 if let Some(page) = instance::take_requested_page(hwnd) {
                     view.show_page(page, cx);
                 }
@@ -385,6 +413,7 @@ impl SettingsView {
                 if !visible && view.media_popup.is_open() {
                     view.close_media_popup(window, cx);
                 }
+                view.update_progress_tick(cx);
                 view.history_preview_tick(visible, cx);
             });
             if alive.is_err() {
@@ -778,6 +807,9 @@ impl SettingsView {
             window.blur();
         }
         self.tab = tab;
+        if tab == SettingsTab::About {
+            self.update.refresh();
+        }
         cx.notify();
     }
     fn sidebar(&self, width: f32, band: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1070,6 +1102,7 @@ impl SettingsView {
             SettingsTab::Translation => column.child(self.translation_settings(cx)),
             SettingsTab::Hotkeys => column.child(self.hotkey_settings(cx)),
             SettingsTab::Save => column.child(self.save_settings.clone()),
+            SettingsTab::About => column.child(self.update_settings(cx)),
             SettingsTab::Toolbar => {
                 // 正文列：视口减侧栏与左右 px_8，最宽 760。
                 let width = (f32::from(window.viewport_size().width) - sidebar_width(window) - 64.)
@@ -1159,6 +1192,19 @@ impl Render for SettingsView {
         self.ui_positions.borrow_mut().clear();
         let palette = crate::theme::palette(cx);
         let surface: Surface = widgets::surface(cx);
+        if self.update.handing_off() {
+            return div()
+                .size_full()
+                .bg(rgb(surface.page))
+                .text_color(rgb(palette.foreground))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tr!(
+                    "正在更新，完成后将自动重启…",
+                    "Updating and restarting…"
+                ));
+        }
         let body_content = match self.page {
             MainPage::Settings => self.tab_content(window, cx),
             MainPage::Help => self.help_content(window, cx),
@@ -1206,6 +1252,12 @@ impl Render for SettingsView {
                 (Some(self.save_reset_button(width, cx)), width)
             }
             _ => (None, 0.),
+        };
+        let update_button = self.update_title_button(cx);
+        let header_action_width = match (&header_action, &update_button) {
+            (_, None) => header_action_width,
+            (None, Some(_)) => 32.,
+            (Some(_), Some(_)) => header_action_width + 12. + 32.,
         };
         let sidebar_width = sidebar_width(window);
         let band = titlebar::resize_band(window);
@@ -1281,7 +1333,8 @@ impl Render for SettingsView {
                                                     .text_ellipsis()
                                                     .child(page_title),
                                             )
-                                            .children(header_action),
+                                            .children(header_action)
+                                            .children(update_button),
                                     )
                                     .child(
                                         div()

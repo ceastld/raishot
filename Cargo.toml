@@ -1,6 +1,6 @@
 [package]
 name = "rustshot"
-version = "0.4.19"
+version = "0.4.20"
 edition = "2021"
 rust-version = "1.90"
 description = "Windows screenshot, annotation, pin, OCR and screen recording tool built with Rust + GPUI"
@@ -23,6 +23,7 @@ name = "raishot-cli"
 path = "src/bin/cli.rs"
 
 [dependencies]
+alinko-updater = { git = "https://github.com/ceastld/alinko-updater", rev = "5f5789fd187f022975c0b80f42f665969b909da5", features = ["desktop"] }
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
 # 复用 GPUI 已包含的异步通道，贴图首帧唤醒不新增运行时。
 futures = "=0.3.34"

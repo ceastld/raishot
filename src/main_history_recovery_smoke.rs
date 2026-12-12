@@ -302,6 +302,7 @@ fn memory_settings(window: &mut Window, cx: &mut Context<SettingsView>) -> Setti
             window, cx,
         ),
         tab: SettingsTab::default(),
+        update: Default::default(),
         toolbar_config: crate::toolbar_config::ToolbarConfig::default(),
         autostart: Err("memory-only recovery UI probe".into()),
         status: String::new(),

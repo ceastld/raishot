@@ -413,3 +413,22 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '发布 Release 草稿失败' }
           }
           "已发布：https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:GITHUB_REF_NAME" >> $env:GITHUB_STEP_SUMMARY
+
+  notify-update-api:
+    name: 通知版本检查服务
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 通知已发布版本
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.APP_UPDATES_DISPATCH_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::warning::未配置 APP_UPDATES_DISPATCH_TOKEN。设置页仍可从 GitHub 检查更新。'
+            exit 0
+          fi
+          jq -n --arg tag "$GITHUB_REF_NAME" \
+            '{event_type:"release-published",client_payload:{product:"raishot",repository:"ceastld/raishot",tag:$tag}}' \
+            | gh api --method POST repos/ceastld/app-updates/dispatches --input -

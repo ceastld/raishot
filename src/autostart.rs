@@ -99,6 +99,16 @@ pub(crate) fn state() -> Result<AutostartState> {
     state_at(&Keys::system(), &resident_exe()?)
 }
 
+/// 版本目录变更时只迁移当前副本自己登记的标准命令，保留系统禁用标记。
+pub(crate) fn follow_update(new_exe: &Path) -> Result<()> {
+    let keys = Keys::system();
+    let current = command_line(&resident_exe()?);
+    if read_command(&keys.run, &keys.value)?.as_deref() == Some(&current) {
+        write_command(&keys.run, &keys.value, &command_line(new_exe))?;
+    }
+    Ok(())
+}
+
 /// 开启时写入当前程序位置并清除系统关闭标记；关闭时删除本程序的启动项。
 pub(crate) fn set(enabled: bool) -> Result<AutostartState> {
     let keys = Keys::system();

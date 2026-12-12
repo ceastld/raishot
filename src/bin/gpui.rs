@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
+    if alinko_updater::desktop::run_helper(alinko_updater::Product::RaiShot) {
+        return;
+    }
     rustshot::install_worker_diagnostics();
     rustshot::finish_launch_feedback();
     rustshot::trace_worker_entry();

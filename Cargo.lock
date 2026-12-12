@@ -64,6 +64,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "alinko-updater"
+version = "0.1.0"
+source = "git+https://github.com/ceastld/alinko-updater?rev=5f5789fd187f022975c0b80f42f665969b909da5#5f5789fd187f022975c0b80f42f665969b909da5"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq 3.1.4",
+ "zip 4.6.1",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4280,8 +4293,9 @@ dependencies = [
 
 [[package]]
 name = "rustshot"
-version = "0.4.19"
+version = "0.4.20"
 dependencies = [
+ "alinko-updater",
  "embed-resource",
  "exr",
  "flate2",
@@ -4316,10 +4330,10 @@ dependencies = [
  "sha2 0.10.9",
  "ttf-parser",
  "unicode-segmentation",
- "ureq",
+ "ureq 2.12.1",
  "windows",
  "windows-core",
- "zip",
+ "zip 2.4.2",
 ]
 
 [[package]]
@@ -5501,6 +5515,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ureq"
+version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d39cb1dbab692d82a977c0392ffac19e188bd9186a9f32806f0aaa859d75585a"
+dependencies = [
+ "base64",
+ "log",
+ "percent-encoding",
+ "rustls",
+ "rustls-pki-types",
+ "ureq-proto",
+ "utf-8",
+ "webpki-roots 1.0.9",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d81f9efa9df032be5934a46a068815a10a042b494b6a58cb0a1a97bb5467ed6f"
+dependencies = [
+ "base64",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6477,6 +6519,19 @@ dependencies = [
  "memchr",
  "thiserror 2.0.21",
  "zopfli",
+]
+
+[[package]]
+name = "zip"
+version = "4.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "flate2",
+ "indexmap",
+ "memchr",
 ]
 
 [[package]]

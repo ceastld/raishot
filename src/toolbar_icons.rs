@@ -41,6 +41,7 @@ define_icons! {
     SelectionRange => "selection-range",
     Reselect => "reselect",
     Refresh => "refresh",
+    CloudDownload => "cloud-download",
     Edit => "edit",
     Pen => "pen",
     Rectangle => "rectangle",

@@ -78,6 +78,10 @@ pub(crate) struct HistoryPage {
     _subscriptions: Vec<Subscription>,
 }
 impl HistoryPage {
+    pub(super) fn has_pending_deletion(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let search = cx.new(|cx| {
             TextField::new(

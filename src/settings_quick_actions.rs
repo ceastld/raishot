@@ -84,6 +84,18 @@ impl QuickActionSettings {
     pub(crate) fn reload(&mut self) {
         self.store = QuickActionStore::load();
     }
+    pub(crate) fn has_changes(&self, cx: &gpui::App) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            self.composing(cx)
+                || self.id.read(cx).text() != draft.action.id
+                || self.name.read(cx).text() != draft.action.name
+                || draft
+                    .original_id
+                    .as_deref()
+                    .and_then(|id| self.store.find(id))
+                    != Some(&draft.action)
+        })
+    }
     fn composing(&self, cx: &gpui::App) -> bool {
         self.id.read(cx).is_composing() || self.name.read(cx).is_composing()
     }

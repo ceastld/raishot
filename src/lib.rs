@@ -407,6 +407,7 @@ mod tray_request;
 mod trigger;
 mod trigger_listener;
 mod ui;
+mod update_check;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

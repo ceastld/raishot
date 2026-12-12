@@ -256,6 +256,10 @@ pub(crate) struct PinsPage {
     _subscriptions: Vec<Subscription>,
 }
 impl PinsPage {
+    pub(super) fn is_renaming(&self) -> bool {
+        self.rename.is_some() || self.pending_group_rename.is_some()
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let rename_field = cx.new(|cx| TextField::new(String::new(), "", cx));
         rename_field.update(cx, |field, cx| {

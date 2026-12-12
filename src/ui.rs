@@ -28,6 +28,7 @@ const HOTKEY_RECORD_TIMER: usize = 12;
 pub(crate) const CAPTURE_MESSAGE: u32 = WM_APP + 3;
 pub(crate) const PIN_MESSAGE: u32 = WM_APP + 10;
 const EXIT_MESSAGE: u32 = WM_APP + 5;
+const UPDATE_EXIT: u32 = WM_APP + 73;
 const STANDBY_TIMER: usize = 14;
 #[cfg(test)]
 const HOTKEY: i32 = 1;
@@ -1272,6 +1273,32 @@ pub fn request_resident_exit(timeout: std::time::Duration) -> Result<bool> {
     }
 }
 
+/// 等待本次设置窗口所属的托盘安全退出。其他会话或忙碌的托盘不响应。
+pub(crate) fn exit_for_update() -> bool {
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        let Ok(hwnd) = FindWindowW(w!("RustShot.MVP.Window"), None) else {
+            return false;
+        };
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return false;
+        };
+        let deadline = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_secs() + 4;
+        let sent = PostMessageW(
+            Some(hwnd), UPDATE_EXIT, WPARAM(std::process::id() as usize), LPARAM(deadline as isize),
+        ).is_ok();
+        let exited = sent && WaitForSingleObject(process, 15000) == WAIT_OBJECT_0;
+        let _ = CloseHandle(process);
+        exited
+    }
+}
+
 fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let action_name = args
@@ -1531,6 +1558,21 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
             println!("{{\"phase\":\"resident_before\",\"working_set_mib\":{w:.2},\"private_mib\":{p:.2}}}");
             PostMessageW(Some(hwnd), CAPTURE_MESSAGE, WPARAM(0), LPARAM(0))?;
         }
+        let _update_checks = if !idle_probe
+            && !smoke
+            && std::env::var("RUSTSHOT_QA_NO_RESIDENT_NOTIFY").as_deref() != Ok("1")
+        {
+            crate::update_check::report_ready();
+            match crate::update_check::start_automatic() {
+                Ok(worker) => Some(worker),
+                Err(error) => {
+                    eprintln!("Update check thread: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut completed = 0;
         let mut message = MSG::default();
         // 独立托盘诊断旗只在此处读取；worker 继承它也不会开启首屏前 IO。
@@ -1632,6 +1674,33 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                 }
             }
             match message.message {
+                UPDATE_EXIT => {
+                    let requester = message.wParam.0 as u32;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default().as_secs();
+                    if now > message.lParam.0 as u64 || native.reap_worker().is_err()
+                        || native.worker_pending_capture
+                        || native.standby_pending.is_some() || native.worker_is_capture
+                    {
+                        continue;
+                    }
+                    native.pin_workers.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+                    let owns_settings = native.worker.as_ref().is_some_and(|child| child.id() == requester)
+                        || native.pin_workers.iter().any(|child| child.id() == requester);
+                    if !owns_settings
+                        || native.worker.as_mut().is_some_and(|child| {
+                            child.id() != requester && !matches!(child.try_wait(), Ok(Some(_)))
+                        })
+                        || native.pin_workers.iter().any(|child| child.id() != requester)
+                    {
+                        continue;
+                    }
+                    // 设置进程仍需发送授权并自行退出，不能由托盘析构时关闭。
+                    native.worker.take();
+                    native.pin_workers.clear();
+                    break;
+                }
                 EXIT_MESSAGE => break,
                 crate::capture_standby::READY => {
                     native.expire_standby_pending(Instant::now());

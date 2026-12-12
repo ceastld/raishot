@@ -99,6 +99,24 @@ fn find_existing(scope: u64) -> Result<Option<HWND>> {
 }
 
 const PAGE_REQUEST: PCWSTR = windows::core::w!("RustShot.Main.PageRequest");
+const UPDATE_CHANGED: PCWSTR = windows::core::w!("RustShot.Main.UpdateChanged");
+
+/// 只标记回执变化，不激活窗口，也不从消息读取下载地址。
+pub(super) fn notify_update_check() {
+    notify_update_check_for(crate::pin_workspace::scope());
+}
+
+fn notify_update_check_for(scope: u64) {
+    if let Ok(Some(hwnd)) = find_existing(scope) {
+        unsafe {
+            let _ = SetPropW(hwnd, UPDATE_CHANGED, Some(HANDLE(std::ptr::dangling_mut())));
+        }
+    }
+}
+
+pub(super) fn take_update_changed(hwnd: HWND) -> bool {
+    unsafe { RemovePropW(hwnd, UPDATE_CHANGED).is_ok() }
+}
 
 pub(super) fn activate_existing(page: Option<super::MainPage>) -> Result<bool> {
     let scope = crate::pin_workspace::scope();
@@ -238,6 +256,20 @@ mod tests {
                 let _ = DestroyWindow(self.0);
             }
         }
+    }
+
+    #[test]
+    fn update_notification_is_scoped_coalesced_and_does_not_open_a_window() {
+        let scope = private_scope();
+        let window = HiddenWindow::new();
+        let _registration = WindowRegistration::for_scope(window.0, scope).unwrap();
+        notify_update_check_for(private_scope());
+        assert!(!take_update_changed(window.0));
+        notify_update_check_for(scope);
+        notify_update_check_for(scope);
+        assert!(take_update_changed(window.0));
+        assert!(!take_update_changed(window.0));
+        assert!(!unsafe { IsWindowVisible(window.0) }.as_bool());
     }
 
     #[test]

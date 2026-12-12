@@ -10,6 +10,7 @@ RaiShot 自有代码使用 [MIT 开源许可证](LICENSE)，允许商用、修�
 
 | 组件 | 锁定版本 | 声明许可证 | 来源与说明 |
 | --- | --- | --- | --- |
+| alinko-updater | 0.1.0 | MIT | Copyright (c) 2026 alinko-updater contributors，[许可全文](https://github.com/ceastld/alinko-updater/blob/5f5789fd187f022975c0b80f42f665969b909da5/LICENSE) |
 | GPUI | 0.2.2 | Apache-2.0 | [上游 crate](https://docs.rs/crate/gpui/0.2.2)；本地源码与完整许可在 `vendor/gpui`，补丁说明见 [vendor/README.md](vendor/README.md) |
 | omnitrigger-core / omnitrigger-windows | 0.1.0 | MIT | 本地固定源码在 `vendor/omnitrigger`；Copyright (c) 2026 OmniTrigger contributors；完整许可见 [vendor/omnitrigger/LICENSE](vendor/omnitrigger/LICENSE) |
 | ort / ort-sys | 2.0.0-rc.13 | MIT OR Apache-2.0 | [上游](https://github.com/pykeio/ort/tree/v2.0.0-rc.13)；Rust 绑定，与原生 ONNX Runtime 分开许可 |
