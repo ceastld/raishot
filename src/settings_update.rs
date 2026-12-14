@@ -1,4 +1,4 @@
-//! 关于与更新页。手动检查在后台执行，自动检查结果从托盘回执读取。
+//! 常规设置中的更新区。手动检查在后台执行，自动检查结果从托盘回执读取。
 use super::{MainPage, SettingsTab, SettingsView};
 use crate::{settings_widgets as widgets, toolbar_icons, update_check};
 use gpui::{
@@ -81,9 +81,7 @@ impl Render for UpdateHint {
 impl SettingsView {
     pub(super) fn update_title_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let version = self.update.available()?;
-        if cfg!(debug_assertions)
-            || (self.page == MainPage::Settings && self.tab == SettingsTab::About)
-        {
+        if cfg!(debug_assertions) {
             return None;
         }
         let installing = matches!(self.update.phase, Phase::Installing);
@@ -116,12 +114,14 @@ impl SettingsView {
                 ))
                 .child(self.settings_probe("settings-update-title"))
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.switch_tab(SettingsTab::About, window, cx);
-                    if view.page == MainPage::Settings
-                        && view.tab == SettingsTab::About
-                        && !installing
-                    {
-                        view.install_update(version, cx);
+                    view.switch_tab(SettingsTab::General, window, cx);
+                    if view.page == MainPage::Settings && view.tab == SettingsTab::General {
+                        // 小窗口里更新区可能在视口下方，确保能看到进度和取消按钮。
+                        view.general_scroll.scroll_to_bottom();
+                        cx.notify();
+                        if !installing {
+                            view.install_update(version, cx);
+                        }
                     }
                 }))
                 .into_any_element(),
@@ -406,6 +406,6 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        widgets::section(crate::brand::NAME, palette).child(widgets::card(surface, rows))
+        widgets::section(tr!("更新", "Updates"), palette).child(widgets::card(surface, rows))
     }
 }

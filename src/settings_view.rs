@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{
     div, prelude::*, px, rgb, size, AnyElement, App, AppContext, Bounds, Context, FocusHandle,
-    FontWeight, MouseButton, Render, Subscription, TitlebarOptions, Window,
+    FontWeight, MouseButton, Render, ScrollHandle, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowOptions,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -48,10 +48,9 @@ pub(crate) enum SettingsTab {
     Hotkeys,
     Save,
     Toolbar,
-    About,
 }
 impl SettingsTab {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::Capture,
         Self::Pin,
@@ -59,7 +58,6 @@ impl SettingsTab {
         Self::Hotkeys,
         Self::Save,
         Self::Toolbar,
-        Self::About,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -70,7 +68,6 @@ impl SettingsTab {
             Self::Hotkeys => "settings-tab-hotkeys",
             Self::Save => "settings-tab-save",
             Self::Toolbar => "settings-tab-toolbar",
-            Self::About => "settings-tab-about",
         }
     }
     fn title(self) -> &'static str {
@@ -82,14 +79,13 @@ impl SettingsTab {
             Self::Hotkeys => tr!("快捷键", "Hotkeys"),
             Self::Save => tr!("保存", "Save"),
             Self::Toolbar => tr!("工具栏", "Toolbar"),
-            Self::About => tr!("关于与更新", "About & updates"),
         }
     }
     fn description(self) -> &'static str {
         match self {
             Self::General => tr!(
-                "界面外观、开机启动与本机历史",
-                "Appearance, startup and local history"
+                "外观、启动、本机历史与更新",
+                "Appearance, startup, local history and updates"
             ),
             Self::Capture => tr!(
                 "框选、控件吸附与截图内容",
@@ -112,7 +108,6 @@ impl SettingsTab {
                 "截图与贴图共用的工具及排列顺序",
                 "Tools and their order, shared by captures and pins"
             ),
-            Self::About => tr!("版本信息与正式发布", "Version and stable releases"),
         }
     }
     fn icon(self) -> Icon {
@@ -124,7 +119,6 @@ impl SettingsTab {
             Self::Hotkeys => Icon::Keyboard,
             Self::Save => Icon::Save,
             Self::Toolbar => Icon::Toolbar,
-            Self::About => Icon::Refresh,
         }
     }
     pub(crate) fn for_control(id: &str) -> Option<Self> {
@@ -132,6 +126,7 @@ impl SettingsTab {
             || id.starts_with("settings-language-")
             || id.starts_with("settings-autostart")
             || id == "settings-history"
+            || id.starts_with("settings-update-")
         {
             Some(Self::General)
         } else if id.starts_with("settings-pin-") {
@@ -144,8 +139,6 @@ impl SettingsTab {
             Some(Self::Save)
         } else if id.starts_with("toolbar-") {
             Some(Self::Toolbar)
-        } else if id.starts_with("settings-update-") {
-            Some(Self::About)
         } else if id.starts_with("settings-ocr-profile-")
             || matches!(
                 id,
@@ -170,6 +163,7 @@ pub struct SettingsView {
     pub(crate) autostart: std::result::Result<crate::autostart::AutostartState, String>,
     pub(crate) status: String,
     update: update::UpdateSettings,
+    general_scroll: ScrollHandle,
     pub(crate) hotkey_focus: FocusHandle,
     pub(crate) recording_hotkey: bool,
     pub(crate) recording_hotkey_target: crate::hotkey::HotkeyTarget,
@@ -343,6 +337,7 @@ impl SettingsView {
                         autostart: crate::autostart::state().map_err(|error| error.to_string()),
                         status: native_status,
                         update: update::UpdateSettings::default(),
+                        general_scroll: ScrollHandle::new(),
                         hotkey_focus,
                         recording_hotkey: false,
                         recording_hotkey_target: crate::hotkey::HotkeyTarget::Capture,
@@ -807,7 +802,7 @@ impl SettingsView {
             window.blur();
         }
         self.tab = tab;
-        if tab == SettingsTab::About {
+        if tab == SettingsTab::General {
             self.update.refresh();
         }
         cx.notify();
@@ -1002,6 +997,7 @@ impl SettingsView {
                         widgets::section(tr!("历史", "History"), palette)
                             .child(widgets::card(surface, [history])),
                     )
+                    .child(self.update_settings(cx))
             }
             SettingsTab::Capture => {
                 let preferences = &self.preferences;
@@ -1102,7 +1098,6 @@ impl SettingsView {
             SettingsTab::Translation => column.child(self.translation_settings(cx)),
             SettingsTab::Hotkeys => column.child(self.hotkey_settings(cx)),
             SettingsTab::Save => column.child(self.save_settings.clone()),
-            SettingsTab::About => column.child(self.update_settings(cx)),
             SettingsTab::Toolbar => {
                 // 正文列：视口减侧栏与左右 px_8，最宽 760。
                 let width = (f32::from(window.viewport_size().width) - sidebar_width(window) - 64.)
@@ -1224,6 +1219,10 @@ impl Render for SettingsView {
                 .id(("settings-scroll", scroll_key))
                 .size_full()
                 .overflow_y_scroll()
+                .when(
+                    self.page == MainPage::Settings && self.tab == SettingsTab::General,
+                    |body| body.track_scroll(&self.general_scroll),
+                )
                 .px_8()
                 .pt_1()
                 .pb_8()
