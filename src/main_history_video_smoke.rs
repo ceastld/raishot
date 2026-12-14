@@ -164,6 +164,7 @@ fn memory_settings(
         ),
         tab: SettingsTab::default(),
         update: Default::default(),
+        general_scroll: gpui::ScrollHandle::new(),
         toolbar_config: crate::toolbar_config::ToolbarConfig::default(),
         autostart: Err("memory-only history probe".into()),
         status: String::new(),
