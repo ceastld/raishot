@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "local.raishot-ocr",
+  "name": "RaiShot 图片识字",
+  "version": "0.3.0",
+  "actions": [
+    {
+      "id": "copy-selected-image-text",
+      "title": "复制选中图片的文字",
+      "version": 1,
+      "runtime": "script",
+      "entry": "main.mjs",
+      "single_instance": true
+    },
+    {
+      "id": "copy-captured-image-text",
+      "title": "框选识字",
+      "version": 1,
+      "runtime": "script",
+      "entry": "capture.mjs",
+      "single_instance": true
+    },
+    {
+      "id": "preview-selected-image-text",
+      "title": "选图识字预览",
+      "version": 1,
+      "runtime": "script",
+      "entry": "pages.mjs",
+      "single_instance": true
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "local.raishot-images",
+  "name": "RaiShot 图片工具",
+  "version": "0.1.0",
+  "actions": [
+    {
+      "id": "image-tools",
+      "title": "处理选中的图片",
+      "version": 1,
+      "runtime": "script",
+      "entry": "main.mjs",
+      "single_instance": true
+    }
+  ]
+}
