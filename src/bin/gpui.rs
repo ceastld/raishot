@@ -8,6 +8,19 @@ fn main() {
     rustshot::finish_launch_feedback();
     rustshot::trace_worker_entry();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match rustshot::capture_result_dispatch(&args) {
+        Ok(Some(code)) => std::process::exit(code),
+        Ok(None) => {},
+        Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+    }
+    match rustshot::capture_copy_json_requested(&args) {
+        Ok(true) => std::process::exit(rustshot::run_capture_copy_json()),
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
     if args.first().is_some_and(|arg| arg == "--capture-standby") {
         if let Err(error) = rustshot::run_capture_standby(&args) {
             eprintln!("{} 快速截图进程：{error}", rustshot::brand::NAME);

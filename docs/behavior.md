@@ -627,3 +627,27 @@ Ctrl+O 打开图片、Ctrl+0 适应窗口、Ctrl+1 实际大小、Ctrl+= / Ctrl+
 托盘“帮助与快捷键”按实际字母路由和当前全局热键生成截图／贴图说明，数字跟随工具栏排序；新增长截图采集／编辑、录屏阶段／忙态与录屏历史说明。贴图OCR完成提示使用Esc退出选字，先由菜单／输入处理，避免展开绘制栏时E选择橡皮擦的冲突。帮助仍沿既有原生窗口，真实呈现与布局未验。
 
 README“快捷键与交互”已同步动态工具槽位、0／V、放大镜颜色格式、选区工具微调及绘制模式Ctrl+A反馈。详细场景、文字输入和OCR优先级仍以本文各表为准；修改入口或键位时同步两处说明。
+
+## 9. 命令行图像文件结果
+
+脚本可先用 `raishot-cli.exe --capture-result-check-json` 检查参数。预检只核对参数顺序、请求 ID、路径格式和截止时间，不读取目录、不创建文件、不启动截图。下面的 PowerShell 示例无需事先创建目录。
+
+```powershell
+$id = [guid]::NewGuid().ToString('N')
+$deadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 30000
+raishot-cli.exe --capture-result-check-json --request-id $id --session-dir "D:\shots\capture-$id" --deadline-ms $deadline
+```
+
+预检通过时退出码为 0，标准输出只有一条 JSON。
+
+```json
+{"protocol":"raishot.capture-result-check-json","version":1,"scope":"arguments_only","capture_started":false,"valid":true,"error_code":null}
+```
+
+预检失败时退出码为 1，`valid` 为 `false`。`error_code` 可为 `invalid_arguments`（缺参、顺序错误或混用入口）、`invalid_request_id`、`invalid_deadline`、`deadline_out_of_range`、`invalid_session_directory`、`non_local_directory`、`forbidden_directory` 或 `relative_directory`。预检不回显原始参数。仅在收到对应协议的有效回执时才可认定预检通过。正式截图须单独发起，届时重新核对期限和目录状态。
+
+`--capture-result-capabilities` 单独调用时输出文件结果协议及限额。`--capture-result-json --request-id <32位小写十六进制> --session-dir <绝对空目录> --deadline-ms <Unix毫秒>` 启动一次框选；目录名须为 `capture-<请求ID>`，截止点距当前时间最多30秒。
+
+确认选区后沿 Scene 导出到该会话内的新建 `image.png`，返回请求ID、终态、尺寸、字节数和SHA-256。输出限64MiB、3200万像素；完成范围为PNG文件，剪贴板、图像历史和贴图使用各自显式入口。该回执提供文件描述，调用者仍须重新打开文件，核对归属、长度、尺寸和哈希。
+
+取消、到期或提交失败以结构化状态报告；结果尚未确认时不自动重试。已经确认提交的文件保留完成事实，迟到的关闭错误另列警告。真实框选和取消等交互验收范围见[当前状态](status.md#命令行图像文件结果)。

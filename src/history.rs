@@ -330,7 +330,14 @@ pub fn record(image: &Image) -> Result<()> {
 
 /// 完成输出后借用同一份像素写历史；调用方可持有共享 RenderImage 的 Arc。
 pub(crate) fn record_pixels(width: u32, height: u32, bgra: &[u8]) -> Result<()> {
-    if !preferences::Preferences::load().history {
+    record_pixels_with_requirement(width, height, bgra, false)
+}
+/// 显式单次输出要求图像历史；不保存或修改用户的全局历史开关。
+pub(crate) fn record_required(image: &Image) -> Result<()> {
+    record_pixels_with_requirement(image.width, image.height, &image.bgra, true)
+}
+fn record_pixels_with_requirement(width: u32, height: u32, bgra: &[u8], required: bool) -> Result<()> {
+    if !required && !preferences::Preferences::load().history {
         return Ok(());
     }
     let dir = preferences::data_dir().join("history");
@@ -348,7 +355,11 @@ pub(crate) fn record_pixels(width: u32, height: u32, bgra: &[u8]) -> Result<()> 
         height
     ));
     export::save_png_pixels(width, height, bgra, &path)?;
-    prune(&dir)
+    prune(&dir)?;
+    if required && !path.is_file() {
+        return Err("图像历史未保留本次截图".into());
+    }
+    Ok(())
 }
 fn prune(dir: &std::path::Path) -> Result<()> {
     let mut bytes = 0_u64;

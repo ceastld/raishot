@@ -75,6 +75,8 @@ mod gdi_surface;
 mod geometry;
 mod gif_export;
 mod gpui_capture;
+mod capture_copy_cli;
+mod capture_result_cli;
 mod gpui_smoke;
 mod highlighter_smoke;
 mod history;
@@ -433,6 +435,19 @@ pub fn run_gui() {
     if let Err(error) = ui::run() {
         report_error(&error.to_string());
     }
+}
+
+/// 独立图像复制入口的参数预检，不启动窗口。
+pub fn capture_copy_json_requested(args: &[String]) -> std::result::Result<bool, &'static str> {
+    capture_copy_cli::requested(args)
+}
+/// 单次框选、复制、图像历史及JSON回执；不经过常驻请求队列。
+pub fn run_capture_copy_json() -> i32 {
+    capture_copy_cli::run()
+}
+/// 单次文件结果协议；能力查询不启动截图。
+pub fn capture_result_dispatch(args: &[String]) -> Result<Option<i32>> {
+    capture_result_cli::dispatch(args)
 }
 
 pub fn run_gpui(full_screen: bool, all_screens: bool, smoke: bool) -> Result<()> {

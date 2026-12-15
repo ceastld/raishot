@@ -223,6 +223,8 @@ enum Smoke {
 }
 fn uses_startup_surface(smoke: Smoke) -> bool {
     matches!(smoke, Smoke::None | Smoke::Startup | Smoke::StartupSurface)
+        && !crate::capture_copy_cli::active()
+        && !crate::capture_result_cli::active()
         && std::env::var("RUSTSHOT_STARTUP_SURFACE").as_deref() != Ok("0")
 }
 pub fn run(full_screen: bool, all_screens: bool, smoke: bool) -> Result<()> {
@@ -863,6 +865,9 @@ fn run_mode_quick(full_screen: bool, all_screens: bool, smoke: Smoke, quick: u32
     prelude.mutex_done_qpc = prelude.clock();
     let _lock = CaptureLock::new(mutex);
     if already_exists {
+        if crate::capture_result_cli::active() {
+            return Err("已有截图会话，未启动本次截图".into());
+        }
         return if !matches!(smoke, Smoke::None) {
             Err("已有截图会话，无法运行界面测试".into())
         } else {
@@ -1274,6 +1279,7 @@ fn run_mode_quick(full_screen: bool, all_screens: bool, smoke: Smoke, quick: u32
                     }
                 }
                 trace_stage("view_initialize", view_started);
+                crate::capture_result_cli::schedule_deadline(window, cx);
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |v, cx| {
                         if v.saving { return false; }

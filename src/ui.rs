@@ -61,6 +61,9 @@ pub(crate) fn set_hotkey_recording(recording: bool, owner_window: usize) {
 }
 /// 捕获互斥体建立后通知托盘；无托盘的 CLI 会话无需通知。
 pub(crate) fn report_capture_started() {
+    if crate::capture_copy_cli::active() {
+        return;
+    }
     unsafe {
         if let Ok(resident) = FindWindowW(w!("RustShot.MVP.Window"), None) {
             if !resident.0.is_null() {

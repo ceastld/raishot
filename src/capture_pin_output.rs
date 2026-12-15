@@ -134,6 +134,11 @@ pub(crate) fn finished_origin(
 
 impl CaptureView {
     pub(crate) fn window_pin_started(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::capture_copy_cli::active() {
+            self.status = tr!("此截图入口仅复制并写入历史，不贴图", "This capture only copies and saves history").into();
+            cx.notify();
+            return;
+        }
         if self.pin_mode
             || self.image_canvas.is_some()
             || self.processing
@@ -217,6 +222,11 @@ impl CaptureView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::capture_copy_cli::active() {
+            self.status = tr!("此截图入口仅复制并写入历史，不贴图", "This capture only copies and saves history").into();
+            cx.notify();
+            return;
+        }
         if self.processing || self.saving || self.pin_handoff_pending {
             return;
         }

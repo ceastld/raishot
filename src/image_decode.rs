@@ -127,6 +127,72 @@ pub(crate) fn decode_path(path: &Path) -> Result<DecodedImage> {
     decode_path_with_budget(path, MAX_DECODE_BYTES)
 }
 
+/// 摘要与后续解码都基于同一次有界读取。单独查询摘要不探测图片格式。
+fn read_input_with_sha256(path: &Path, max_input_bytes: u64) -> Result<(Vec<u8>, String)> {
+    use sha2::{Digest, Sha256};
+    use std::path::{Component, Prefix};
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
+
+    // 本机盘之外的输入在逐级访问元数据前拒绝。普通文件入口仍沿用原有策略。
+    let path = std::path::absolute(path).map_err(|_| "图片路径无效")?;
+    let mut parts = path.components();
+    let drive = match parts.next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+            _ => return Err("校验图片只支持本机磁盘".into()),
+        },
+        _ => return Err("图片路径无效".into()),
+    };
+    if parts.next() != Some(Component::RootDir)
+        || parts.any(|part| {
+            let Component::Normal(name) = part else {
+                return true;
+            };
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            name.contains(':')
+                || name.starts_with("onedrive")
+                || name.starts_with("icloud")
+                || name.starts_with("dropbox")
+                || name.starts_with("google drive")
+        })
+    {
+        return Err("校验图片需要本机非云盘文件".into());
+    }
+    let root = [u16::from(drive), b':' as u16, b'\\' as u16, 0];
+    if !matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, 2 | 3 | 6) {
+        return Err("校验图片只支持本机磁盘".into());
+    }
+    let bytes = input::read_path_input_with_resident(&path, &NEVER_CANCELLED, 0, max_input_bytes)
+        .map_err(|_| "无法读取校验图片")?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    Ok((bytes, actual))
+}
+
+pub(crate) fn input_sha256(path: &Path, max_input_bytes: u64) -> Result<String> {
+    let (_, digest) = read_input_with_sha256(path, max_input_bytes)?;
+    Ok(digest)
+}
+
+/// 外部回执只绑定同一份文件字节。核验后直接解码冻结缓冲，不再按路径打开。
+pub(crate) fn decode_verified_path(
+    path: &Path,
+    expected_sha256: &str,
+    max_input_bytes: u64,
+) -> Result<(DecodedImage, String)> {
+    let (bytes, actual) = read_input_with_sha256(path, max_input_bytes)?;
+    if actual != expected_sha256 {
+        return Err("图片 SHA-256 不匹配".into());
+    }
+    let decoded = decode_bytes_with_reservation(
+        &bytes,
+        bytes.capacity() as u64,
+        MAX_DECODE_BYTES,
+        &NEVER_CANCELLED,
+    )
+    .map_err(|_| "无法解码校验图片")?;
+    Ok((decoded, actual))
+}
+
 /// 预取使用更小的输出预算；尺寸来自本次解码器，检查后才分配整图。
 pub(crate) fn decode_path_with_budget(path: &Path, max_output_bytes: u64) -> Result<DecodedImage> {
     decode_path_with_budget_cancellable(path, max_output_bytes, &NEVER_CANCELLED)

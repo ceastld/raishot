@@ -13,22 +13,15 @@ fn parse(args: &[String]) -> Result<Option<Command>> {
     if args.first().map(String::as_str) != Some("--convert-gif") {
         return Ok(None);
     }
-    let source = args
-        .get(1)
-        .filter(|s| !s.starts_with("--"))
-        .ok_or("--convert-gif 缺少视频文件")?;
+    let source = super::file_argument(args, 0)?;
     let mut output = None;
     let mut fps = None;
     let mut index = 2;
     while index < args.len() {
-        let value = args.get(index + 1).ok_or("GIF参数缺少值")?;
         match args[index].as_str() {
-            "--output" => {
-                if value.starts_with("--") || output.replace(PathBuf::from(value)).is_some() {
-                    return Err("GIF输出路径无效或重复".into());
-                }
-            }
+            "--output" => super::set_output(&mut output, args, index)?,
             "--gif-fps" => {
+                let value = args.get(index + 1).ok_or("GIF参数缺少值")?;
                 let rate: u32 = value.parse()?;
                 if !(1..=15).contains(&rate) || fps.replace(rate).is_some() {
                     return Err("--gif-fps 必须为1至15且不能重复".into());
@@ -39,7 +32,7 @@ fn parse(args: &[String]) -> Result<Option<Command>> {
         index += 2;
     }
     Ok(Some(Command {
-        source: source.into(),
+        source,
         output: output.ok_or("--convert-gif 请同时指定 --output <文件.gif>")?,
         fps: fps.unwrap_or(15),
     }))
@@ -111,6 +104,10 @@ mod tests {
         for values in [
             vec!["--convert-gif"],
             vec!["--convert-gif", "--output", "out.gif"],
+            vec!["--convert-gif", "", "--output", "out.gif"],
+            vec!["--convert-gif", "source.mp4", "--output", "  "],
+            vec!["--convert-gif", "source.mp4", "--output", "--capture"],
+            vec!["--convert-gif", "source.mp4", "--output"],
             vec!["--convert-gif", "source.mp4"],
             vec![
                 "--convert-gif",

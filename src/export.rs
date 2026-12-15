@@ -1,4 +1,6 @@
 use crate::{capture::Image, Result};
+#[path = "export_result.rs"]
+pub(crate) mod capture_result;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -570,17 +572,11 @@ impl PreparedImageClipboard {
             )
             .into());
         }
-        let ClipboardPayloads {
-            png,
-            dibv5,
-            legacy,
-            placement,
-        } = self.payloads;
         let png_format = unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) };
         if png_format == 0 {
             return Err("无法注册 PNG 剪贴板格式".into());
         }
-        let placement_format = placement.as_ref().map(|_| placement_format());
+        let placement_format = self.payloads.placement.as_ref().map(|_| placement_format());
         if placement_format == Some(0) {
             return Err(tr!(
                 "无法注册贴图位置剪贴板格式",
@@ -614,18 +610,53 @@ impl PreparedImageClipboard {
         unsafe {
             EmptyClipboard()?;
         }
-        // 每种格式成功后由系统接管；后续格式失败时不能撤回已发布的格式。
-        png.publish(png_format)?;
-        dibv5.publish(17)?;
-        legacy.publish(8)?;
-        if let (Some(placement), Some(format)) = (placement, placement_format) {
-            placement.publish(format)?;
-        }
-        Ok(())
+        self.payloads
+            .publish_after_clear(png_format, placement_format, GlobalImage::publish)
+    }
+}
+
+/// 清空后各次写入分别生效。记录最后一个已完成的步骤，避免把后续错误当成没有写入。
+#[derive(Debug)]
+pub(crate) struct PartialImageWrite {
+    pub(crate) last_completed: &'static str,
+    pub(crate) cause: Box<dyn std::error::Error>,
+}
+
+impl std::fmt::Display for PartialImageWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.cause.fmt(f)
+    }
+}
+
+impl std::error::Error for PartialImageWrite {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause.as_ref())
     }
 }
 
 impl ClipboardPayloads {
+    fn publish_after_clear(
+        self,
+        png_format: u32,
+        placement_format: Option<u32>,
+        mut publish: impl FnMut(GlobalImage, u32) -> Result<()>,
+    ) -> Result<()> {
+        // 每种格式成功后由系统接管，后续失败时不再发布，也不撤回已写入的格式。
+        let mut send = |data, format, last_completed| {
+            publish(data, format).map_err(|cause| PartialImageWrite {
+                last_completed,
+                cause,
+            })
+        };
+        send(self.png, png_format, "emptied")?;
+        send(self.dibv5, 17, "png")?;
+        send(self.legacy, 8, "dibv5")?;
+        if let (Some(placement), Some(format)) = (self.placement, placement_format) {
+            send(placement, format, "dib")?;
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn new(image: &Image) -> Result<Self> {
         Self::at(image, None)
@@ -1865,6 +1896,46 @@ mod clipboard_position_tests {
             height: 12,
             bgra: [20, 80, 160, 255].repeat(16 * 12),
             readback_ms: 0.,
+        }
+    }
+
+    #[test]
+    fn capture_copy_cli_preserves_committed_formats_and_stops_on_first_error() {
+        // 使用真实编码及私有内存，只替换发布函数，不打开系统剪贴板。
+        let position = ClipboardPlacement::Exact {
+            origin: (5, -7),
+            scale: 1.,
+        };
+        for (index, stage) in ["emptied", "png", "dibv5", "dib"].into_iter().enumerate() {
+            let payloads = ClipboardPayloads::at(&fixture(), Some(position)).unwrap();
+            let mut calls = Vec::new();
+            let failure = payloads
+                .publish_after_clear(100, Some(101), |data, format| {
+                    assert!(!data.bytes().is_empty());
+                    calls.push(format);
+                    if calls.len() == index + 1 {
+                        Err("fixture rejected format".into())
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(calls, [100, 17, 8, 101][..=index]);
+            assert_eq!(failure.to_string(), "fixture rejected format");
+            let partial = failure.downcast_ref::<PartialImageWrite>().unwrap();
+            assert_eq!(partial.last_completed, stage);
+        }
+        for placement in [None, Some(position)] {
+            let mut calls = Vec::new();
+            ClipboardPayloads::at(&fixture(), placement)
+                .unwrap()
+                .publish_after_clear(100, placement.map(|_| 101), |_, format| {
+                    calls.push(format);
+                    Ok(())
+                })
+                .unwrap();
+            let count = if placement.is_some() { 4 } else { 3 };
+            assert_eq!(calls, [100, 17, 8, 101][..count]);
         }
     }
 

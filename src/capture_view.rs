@@ -2138,7 +2138,8 @@ impl CaptureView {
             preview_cursor_replay: false,
             window_targets,
             hover_window: None,
-            auto_adsorb: preferences.auto_adsorb,
+            auto_adsorb: !crate::capture_result_cli::active()
+                && (crate::capture_copy_cli::active() || preferences.auto_adsorb),
             control_selection_ready: false,
             control_request_pending: false,
             last_control_request: None,
@@ -3892,6 +3893,11 @@ impl CaptureView {
         }
     }
     pub fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::capture_result_cli::allows(&action) {
+            self.status = tr!("请确认选区或取消截图", "Confirm the selection or cancel").into();
+            cx.notify();
+            return;
+        }
         self.perform_with_text_roi(action, None, window, cx);
     }
     pub(crate) fn startup_text_output(
@@ -5120,12 +5126,21 @@ impl CaptureView {
         origin: Option<(i32, i32)>,
         window: &mut Window,
     ) {
+        if crate::capture_result_cli::active() {
+            if image.and_then(crate::capture_result_cli::publish).is_err() {
+                crate::capture_result_cli::failed();
+            }
+            self.finish_output("", window);
+            return;
+        }
         match image.and_then(|image| {
+            crate::capture_copy_cli::image_ready();
             if self.editor.long_clip().is_some() {
                 export::copy_image_with(&image, hwnd(window), self.long_clip_placement)?;
             } else {
                 export::copy_image_at(&image, hwnd(window), origin)?;
             }
+            crate::capture_copy_cli::clipboard_written();
             let warning = if let Err(e) = self.record_session_history(&image) {
                 let warning = trf!(
                     "复制已完成，但历史保存失败：{e}",
@@ -5145,6 +5160,11 @@ impl CaptureView {
                 )),
                 window,
             ),
+            Err(e) if crate::capture_copy_cli::active() => {
+                crate::capture_copy_cli::failed(e.as_ref());
+                self.capture_lock.take();
+                window.remove_window();
+            }
             Err(e) => self.status = e.to_string(),
         }
     }
@@ -7026,6 +7046,14 @@ impl CaptureView {
                 return;
             }
             self.perform(Action::ControlText, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // 取色快捷键直接写剪贴板，不经过 perform 的动作检查。结果模式只返回本次选区。
+        if crate::capture_result_cli::active()
+            && key == "c"
+            && (plain || crate::host_shortcuts::shift(modifiers))
+        {
             cx.stop_propagation();
             return;
         }

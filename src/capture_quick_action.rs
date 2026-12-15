@@ -101,6 +101,12 @@ fn with_output_warnings(message: &str, warnings: &[String]) -> String {
 
 impl CaptureView {
     pub(crate) fn install_quick_action(&mut self, recipe: QuickRecipe) {
+        let recipe = if crate::capture_copy_cli::active() {
+            crate::capture_copy_cli::configured();
+            QuickRecipe::default()
+        } else {
+            recipe
+        };
         self.quick_completion_message.clear();
         self.quick_completion_warnings.clear();
         self.quick_action.install(recipe);
@@ -214,8 +220,20 @@ impl CaptureView {
     }
 
     pub(crate) fn record_session_history(&mut self, image: &Image) -> Result<()> {
+        if crate::capture_result_cli::active() { return Ok(()); }
         self.remember_last_region();
-        record_history_once(&mut self.quick_action, || crate::history::record(image))
+        record_history_once(&mut self.quick_action, || {
+            if crate::capture_copy_cli::active() {
+                let result = crate::history::record_required(image);
+                match &result {
+                    Ok(()) => crate::capture_copy_cli::history_written(),
+                    Err(error) => crate::capture_copy_cli::failed(error.as_ref()),
+                }
+                result
+            } else {
+                crate::history::record(image)
+            }
+        })
     }
 
     pub(crate) fn remember_last_region(&self) {
@@ -242,6 +260,10 @@ impl CaptureView {
     /// 常驻进程接收提示后独立展示；发送失败不能阻止已经成功的输出结束。
     pub(crate) fn notify_output_warning(&self, message: &str) {
         if message.is_empty() {
+            return;
+        }
+        if crate::capture_copy_cli::active() {
+            eprintln!("{message}");
             return;
         }
         let monitor = self.source.screen_rect(self.toolbar_monitor);
@@ -387,9 +409,18 @@ impl CaptureView {
         };
         match step {
             Step::CopyImage => {
+                if crate::capture_result_cli::active() {
+                    if self.selected_image().and_then(crate::capture_result_cli::publish).is_err() {
+                        crate::capture_result_cli::failed();
+                    }
+                    self.finish_output("", window);
+                    return;
+                }
                 let result = self.selected_image().and_then(|image| {
                     let origin = self.clipboard_image_origin(self.output_rect()?);
+                    crate::capture_copy_cli::image_ready();
                     export::copy_image_at(&image, hwnd(window), origin)?;
+                    crate::capture_copy_cli::clipboard_written();
                     self.quick_action.succeeded();
                     if let Err(error) = self.record_session_history(&image) {
                         self.retain_quick_completion_warning(trf!(
@@ -402,6 +433,11 @@ impl CaptureView {
                 match result {
                     Ok(()) => {
                         self.run_quick_step(window, cx);
+                    }
+                    Err(error) if crate::capture_copy_cli::active() => {
+                        crate::capture_copy_cli::failed(error.as_ref());
+                        self.capture_lock.take();
+                        window.remove_window();
                     }
                     Err(error) => self.quick_failed(error, cx),
                 }

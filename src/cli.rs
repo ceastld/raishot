@@ -14,6 +14,22 @@ use std::{
     time::Instant,
 };
 
+fn file_argument(args: &[String], index: usize) -> Result<PathBuf> {
+    let path = args
+        .get(index + 1)
+        .filter(|s| !s.trim().is_empty() && !s.starts_with("--") && *s != "-h" && !s.contains('\0'))
+        .ok_or_else(|| format!("{} 缺少有效文件路径", args[index]))?;
+    Ok(PathBuf::from(path))
+}
+
+fn set_output(output: &mut Option<PathBuf>, args: &[String], index: usize) -> Result<()> {
+    if output.is_some() {
+        return Err("--output 不能重复指定".into());
+    }
+    *output = Some(file_argument(args, index)?);
+    Ok(())
+}
+
 fn region(text: &str) -> Result<Rect> {
     let parts: Vec<u32> = text
         .split(',')
@@ -43,6 +59,8 @@ struct OcrCommand {
     provider: OcrProvider,
     profile: OcrProfile,
     copy_layout: Option<CopyLayoutMode>,
+    text_json: bool,
+    expected_sha256: Option<String>,
     kind: OcrCommandKind,
 }
 
@@ -53,6 +71,8 @@ fn parse_ocr_command(args: &[String]) -> Result<Option<OcrCommand>> {
             "--ocr-provider"
                 | "--ocr-profile"
                 | "--ocr-layout"
+                | "--ocr-text-json"
+                | "--ocr-expected-sha256"
                 | "--ocr-file"
                 | "--detect-text-file"
                 | "--table-file"
@@ -65,11 +85,36 @@ fn parse_ocr_command(args: &[String]) -> Result<Option<OcrCommand>> {
     let mut provider = None;
     let mut profile = None;
     let mut copy_layout = None;
+    let mut text_json = false;
+    let mut expected_sha256 = None;
     let mut kind = None;
     let mut require_ppocr = false;
     let mut i = 0;
     while i < args.len() {
         let next_kind = match args[i].as_str() {
+            "--ocr-expected-sha256" => {
+                if expected_sha256.is_some() {
+                    return Err("--ocr-expected-sha256 不能重复指定".into());
+                }
+                let digest = args
+                    .get(i + 1)
+                    .filter(|value| {
+                        value.len() == 64
+                            && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                    .ok_or("--ocr-expected-sha256 需要 64 位小写十六进制摘要")?;
+                expected_sha256 = Some(digest.clone());
+                i += 2;
+                continue;
+            }
+            "--ocr-text-json" => {
+                if text_json {
+                    return Err("--ocr-text-json 不能重复指定".into());
+                }
+                text_json = true;
+                i += 1;
+                continue;
+            }
             "--ocr-profile" => {
                 let value = args.get(i + 1).ok_or("--ocr-profile 缺少值")?;
                 if profile.replace(OcrProfile::parse(value)?).is_some() {
@@ -95,14 +140,14 @@ fn parse_ocr_command(args: &[String]) -> Result<Option<OcrCommand>> {
                 continue;
             }
             "--ocr-file" | "--detect-text-file" | "--table-file" => {
-                let value = args.get(i + 1).ok_or("OCR 参数缺少图片路径")?;
+                let path = file_argument(args, i)?;
                 i += 1;
                 if args[i - 1] == "--ocr-file" {
-                    OcrCommandKind::Recognize(PathBuf::from(value))
+                    OcrCommandKind::Recognize(path)
                 } else if args[i - 1] == "--table-file" {
-                    OcrCommandKind::Table(PathBuf::from(value))
+                    OcrCommandKind::Table(path)
                 } else {
-                    OcrCommandKind::Detect(PathBuf::from(value))
+                    OcrCommandKind::Detect(path)
                 }
             }
             "--ocr-self-test" => OcrCommandKind::SelfTest,
@@ -117,7 +162,15 @@ fn parse_ocr_command(args: &[String]) -> Result<Option<OcrCommand>> {
         }
         i += 1;
     }
+    if expected_sha256.is_some() && (!text_json || provider != Some(OcrProvider::Windows)) {
+        return Err(
+            "--ocr-expected-sha256 仅支持 --ocr-file --ocr-provider windows --ocr-text-json".into(),
+        );
+    }
     let provider = provider.unwrap_or_default();
+    if text_json && (!matches!(kind, Some(OcrCommandKind::Recognize(_))) || copy_layout.is_some()) {
+        return Err("--ocr-text-json 仅支持 --ocr-file，不能与 --ocr-layout 同用".into());
+    }
     let kind = kind.ok_or("--ocr-provider、--ocr-profile 或 --ocr-layout 请同时指定 OCR 入口")?;
     if profile.is_some() && matches!(kind, OcrCommandKind::SelfTest) {
         return Err(
@@ -140,6 +193,8 @@ fn parse_ocr_command(args: &[String]) -> Result<Option<OcrCommand>> {
         provider,
         profile: profile.unwrap_or(OcrProfile::Tiny),
         copy_layout,
+        text_json,
+        expected_sha256,
         kind,
     }))
 }
@@ -304,36 +359,75 @@ fn recognized_copy_json(
     }))
 }
 
+fn file_ocr_json(command: &OcrCommand, result: RecognizedText) -> Result<serde_json::Value> {
+    // 原文直接取自识别结果，避免构造逐词几何、筛选诊断和复制映射。
+    if command.text_json {
+        return Ok(serde_json::json!({
+            "kind": "ocr",
+            "provider": command.provider.name(),
+            "text": result.text,
+        }));
+    }
+    let copy = command
+        .copy_layout
+        .map(|mode| recognized_copy_json(&result, mode))
+        .transpose()?;
+    let mut value = with_ocr_model_identity(
+        recognized_json(result, command.provider),
+        command.provider,
+        command.profile,
+    );
+    if let Some(copy) = copy {
+        value["copy"] = copy;
+    }
+    Ok(value)
+}
+
+fn recognize_file(
+    command: &OcrCommand,
+    path: &Path,
+    recognize: impl FnOnce(crate::capture::Image) -> Result<RecognizedText>,
+) -> Result<serde_json::Value> {
+    let (image, digest) = if let Some(expected) = command.expected_sha256.as_deref() {
+        let (decoded, actual) = crate::image_decode::decode_verified_path(
+            path,
+            expected,
+            crate::capture_result_cli::MAX_BYTES,
+        )?;
+        (decoded.image, Some(actual))
+    } else if command.text_json {
+        // 精简模式的读取错误不回显文件名。
+        let decoded = crate::image_decode::decode_path(path).map_err(|_| "无法读取 OCR 图片")?;
+        (decoded.image, None)
+    } else {
+        (export::read_image(path)?, None)
+    };
+    let mut value = file_ocr_json(command, recognize(image)?)?;
+    if let Some(actual) = digest {
+        value["input_sha256"] = actual.into();
+    }
+    Ok(value)
+}
+
 fn run_ocr_command(command: OcrCommand) -> Result<()> {
-    match command.kind {
+    match &command.kind {
         OcrCommandKind::SelfTest => {
             crate::recognition::self_test_with_provider(command.provider)?;
         }
         OcrCommandKind::Recognize(path) => {
-            let image = export::read_image(&path)?;
-            let owner = crate::recognition::task::CancelOwner::new();
-            let result = crate::recognition::recognize_with_profile_cancellable(
-                image,
-                command.provider,
-                command.profile,
-                &owner.token(),
-            )?;
-            let copy = command
-                .copy_layout
-                .map(|mode| recognized_copy_json(&result, mode))
-                .transpose()?;
-            let mut value = with_ocr_model_identity(
-                recognized_json(result, command.provider),
-                command.provider,
-                command.profile,
-            );
-            if let Some(copy) = copy {
-                value["copy"] = copy;
-            }
+            let value = recognize_file(&command, path, |image| {
+                let owner = crate::recognition::task::CancelOwner::new();
+                crate::recognition::recognize_with_profile_cancellable(
+                    image,
+                    command.provider,
+                    command.profile,
+                    &owner.token(),
+                )
+            })?;
             println!("{value}");
         }
         OcrCommandKind::Detect(path) => {
-            let image = export::read_image(&path)?;
+            let image = export::read_image(path)?;
             let owner = crate::recognition::task::CancelOwner::new();
             let regions = crate::recognition::detect_regions_with_profile_cancellable(
                 image,
@@ -343,7 +437,7 @@ fn run_ocr_command(command: OcrCommand) -> Result<()> {
             println!("{}", detected_json(regions, command.profile));
         }
         OcrCommandKind::Table(path) => {
-            let image = export::read_image(&path)?;
+            let image = export::read_image(path)?;
             let owner = crate::recognition::task::CancelOwner::new();
             let result = crate::ppocr::table::recognize_cancellable(
                 &image,
@@ -356,6 +450,43 @@ fn run_ocr_command(command: OcrCommand) -> Result<()> {
     Ok(())
 }
 
+const OCR_INPUTS_FLAG: &str = "--ocr-inputs-json";
+
+fn ocr_inputs_json(args: &[String]) -> Result<Option<serde_json::Value>> {
+    if !args.iter().any(|arg| arg == OCR_INPUTS_FLAG) {
+        return Ok(None);
+    }
+    if args[0] != OCR_INPUTS_FLAG || !(2..=5).contains(&args.len()) {
+        return Err("--ocr-inputs-json 请单独使用，后接 1 至 4 个本机图片绝对路径".into());
+    }
+    let paths = &args[1..];
+    for arg in paths {
+        let path = Path::new(arg);
+        if !path.is_absolute()
+            || arg.contains('\0')
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || !path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "bmp" | "webp"
+                )
+            })
+        {
+            return Err("--ocr-inputs-json 仅接受本机 PNG、JPEG、BMP 或 WebP 绝对路径".into());
+        }
+    }
+    // 逐张释放原始字节，全部读取成功后才一次性输出有序摘要。
+    let digests = paths
+        .iter()
+        .map(|path| {
+            crate::image_decode::input_sha256(Path::new(path), crate::capture_result_cli::MAX_BYTES)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(serde_json::json!({"kind":"ocr_inputs","sha256":digests})))
+}
+
 pub fn run() -> Result<()> {
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
@@ -363,6 +494,34 @@ pub fn run() -> Result<()> {
         );
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = crate::capture_result_cli::dispatch(&args)? {
+        std::process::exit(code);
+    }
+    if let Some(report) = ocr_inputs_json(&args)? {
+        println!("{report}");
+        return Ok(());
+    }
+    if args
+        .iter()
+        .any(|arg| arg == crate::capture_copy_cli::CAPABILITIES_FLAG)
+    {
+        if args.len() != 1 {
+            return Err("--capture-copy-capabilities必须单独使用".into());
+        }
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &crate::capture_copy_cli::capabilities())?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+        return Ok(());
+    }
+    if crate::capture_copy_cli::requested(&args)? {
+        return if crate::capture_copy_cli::run() == 0 {
+            Ok(())
+        } else {
+            Err("单次截图未完整完成；请读取JSON阶段回执，不自动重试。".into())
+        };
+    }
     if args.iter().any(|arg| arg == "--media-playback-smoke") {
         if args.len() != 2
             || args[0] != "--media-playback-smoke"
@@ -401,7 +560,7 @@ pub fn run() -> Result<()> {
         );
     }
     if args.len() == 2 && args[0] == "--qr-self-test" {
-        let image = export::read_image(Path::new(&args[1]))?;
+        let image = export::read_image(&file_argument(&args, 0)?)?;
         let result = crate::recognition::qr(image)?;
         println!("二维码识别：{result}");
         return Ok(());
@@ -589,26 +748,50 @@ pub fn run() -> Result<()> {
         return ui::resident_smoke();
     }
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{name} {}\n\n  {resident}                         托盘待机，默认 Ctrl+1 截图 / Ctrl+2 剪贴板贴图（可在设置修改）\n  {cli} --capture               交互截图一次\n  {cli} --output shot.png       截取鼠标所在显示器\n    [--region x,y,width,height]        仅导出指定选区\n    [--all-screens]                    导出全部屏幕；坐标相对于虚拟桌面原点\n  {cli} --pin-file image.png [--at x,y]  直接贴图；位置为屏幕物理像素\n  {cli} --edit-file image.png   直接打开图片编辑器\n  {cli} --pin-clipboard [--at x,y]  图片或纯文本剪贴板贴图\n  {cli} --benchmark 5           测量 5 次冷启动截图和裁剪\n    [--output shot.png]                包含 PNG 编码与写盘测量\n  {cli} --vector-self-test      合成曲线箭头与可编辑折线样图\n  {cli} --pencil-self-test      合成铅笔矢量/导出图及算法耗时\n  {cli} --ui-smoke              打开预览，验证双屏/标注/工具栏后自动退出\n  {cli} --selection-finish-smoke 验证选区圆角/阴影/边框和导出后自动退出\n  {cli} --startup-probe         验证首帧、原生取消和资源回收\n  {cli} --hotkey-self-test      验证原生热键冲突、切换和清理\n  {cli} --customization-smoke   验证快捷键录制及截图/贴图工具栏配置\n  {cli} --self-test             验证真实 GPU 裁剪/旋转和 PNG 色彩\n  {cli} --ocr-file image.png    文件 OCR，输出文字和原图视觉行／词框 JSON\n    [--ocr-provider ppocr|windows]     默认 ppocr；Windows 为显式独立提供者\n    [--ocr-profile tiny|small]         文件 OCR/文字检测选择模型，默认 tiny；仅 ppocr\n    [--ocr-layout original|auto]       追加复制排版及原文范围映射；默认保留原文\n  {cli} --detect-text-file image.png  独立 PP-OCR 文字检测，只输出框 JSON\n  {cli} --ocr-self-test-ppocr   Rust 进程内 PP-OCR 后台自测\n  {cli} --ocr-self-test [--ocr-provider ppocr|windows]  指定提供者后台自测\n  {cli} --record-codec-benchmark 合成画面编解码对比（不读取桌面）\n  {cli} --convert-gif input.mp4 --output result.gif [--gif-fps 15]  转为GIF并输出阶段耗时\n  {cli} --record-self-test      DXGI 录屏、暂停、MF 编码 MP4 与 GIF 转换
+        println!("{name} {}\n\n  {resident}                         托盘待机，默认 Ctrl+1 截图 / Ctrl+2 剪贴板贴图（可在设置修改）\n  {cli} --capture               交互截图一次\n  {cli} --output shot.png       截取鼠标所在显示器\n    [--region x,y,width,height]        仅导出指定选区\n    [--all-screens]                    导出全部屏幕；坐标相对于虚拟桌面原点\n  {cli} --pin-file image.png [--at x,y]  直接贴图；位置为屏幕物理像素\n  {cli} --edit-file image.png   直接打开图片编辑器\n  {cli} --pin-clipboard [--at x,y]  图片或纯文本剪贴板贴图\n  {cli} --benchmark 5           测量 5 次冷启动截图和裁剪\n    [--output shot.png]                包含 PNG 编码与写盘测量\n  {cli} --vector-self-test      合成曲线箭头与可编辑折线样图\n  {cli} --pencil-self-test      合成铅笔矢量/导出图及算法耗时\n  {cli} --ui-smoke              打开预览，验证双屏/标注/工具栏后自动退出\n  {cli} --selection-finish-smoke 验证选区圆角/阴影/边框和导出后自动退出\n  {cli} --startup-probe         验证首帧、原生取消和资源回收\n  {cli} --hotkey-self-test      验证原生热键冲突、切换和清理\n  {cli} --customization-smoke   验证快捷键录制及截图/贴图工具栏配置\n  {cli} --self-test             验证真实 GPU 裁剪/旋转和 PNG 色彩\n  {cli} --ocr-file image.png    文件 OCR，输出文字和原图视觉行／词框 JSON\n    [--ocr-provider ppocr|windows]     默认 ppocr；Windows 为显式独立提供者\n    [--ocr-profile tiny|small]         文件 OCR/文字检测选择模型，默认 tiny；仅 ppocr\n    [--ocr-text-json]                  默认仅输出 kind、provider 和原文 text，不能与 --ocr-layout 同用\n    [--ocr-expected-sha256 <64位小写十六进制>] 仅配合 --ocr-provider windows --ocr-text-json，核验本机文件（最多 64 MiB）并返回 input_sha256\n    [--ocr-layout original|auto]       追加复制排版及原文范围映射；默认保留原文\n  {cli} --detect-text-file image.png  独立 PP-OCR 文字检测，只输出框 JSON\n  {cli} --ocr-self-test-ppocr   Rust 进程内 PP-OCR 后台自测\n  {cli} --ocr-self-test [--ocr-provider ppocr|windows]  指定提供者后台自测\n  {cli} --record-codec-benchmark 合成画面编解码对比（不读取桌面）\n  {cli} --convert-gif input.mp4 --output result.gif [--gif-fps 15]  转为GIF并输出阶段耗时\n  {cli} --record-self-test      DXGI 录屏、暂停、MF 编码 MP4 与 GIF 转换
   {cli} --recording-ui-smoke    录屏工具栏→录制→框内预览→关闭（不抢焦点）\n  {cli} --qr-self-test image.png 二维码识别\n", env!("CARGO_PKG_VERSION"), name = crate::brand::NAME, resident = crate::brand::RESIDENT_EXE, cli = crate::brand::CLI_EXE.trim_end_matches(".exe"));
+        println!("  {cli} {flag}    框选后在内存中使用 Windows OCR，返回 JSON，不自动复制或保存截图", cli = crate::brand::CLI_EXE.trim_end_matches(".exe"), flag = crate::capture_result_cli::OCR_FLAG);
+        println!(
+            "  {cli} {OCR_INPUTS_FLAG} <图片绝对路径> ...\n    单独使用，按顺序输出 1 至 4 个本机 PNG、JPEG、BMP 或 WebP 文件的 SHA-256（每个最多 64 MiB）\n    只读取文件字节，不验证图像有效性，不识字，不写入",
+            cli = crate::brand::CLI_EXE.trim_end_matches(".exe")
+        );
         println!("  {cli} --table-file image.png [--ocr-profile tiny|small]\n    独立 SLANet_plus 表格识别，首次按需下载模型；输出单元格、跨度、TSV、HTML 及原文 JSON\n    仅 ppocr；未检测到可信表格时保留文字和警告，不接受 --ocr-layout\n", cli = crate::brand::CLI_EXE.trim_end_matches(".exe"));
         return Ok(());
     }
-    let mut output: Option<PathBuf> = None;
+    run_capture(parse_capture_command(&args)?)
+}
+
+struct CaptureCommand<'a> {
+    output: Option<PathBuf>,
+    selected: Option<Rect>,
+    benchmark: Option<u32>,
+    capture: bool,
+    quick_ids: Vec<&'a str>,
+    smoke: bool,
+    self_test: bool,
+    all_screens: bool,
+}
+
+// 参数解析不能读取动作配置、采集桌面或打开输出文件。
+fn parse_capture_command(args: &[String]) -> Result<CaptureCommand<'_>> {
+    let mut output = None;
     let mut selected = None;
     let mut benchmark = None;
     let mut capture = false;
-    let mut quick = None;
+    let mut quick_ids = Vec::new();
     let mut smoke = false;
     let mut self_test = false;
     let mut all_screens = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--output" | "--region" | "--benchmark" => {
+            "--output" => {
+                set_output(&mut output, args, i)?;
+                i += 1;
+            }
+            "--region" | "--benchmark" => {
                 let value = args.get(i + 1).ok_or("参数缺少值")?;
                 match args[i].as_str() {
-                    "--output" => output = Some(PathBuf::from(value)),
                     "--region" => selected = Some(region(value)?),
                     _ => {
                         let n: u32 = value.parse()?;
@@ -623,11 +806,7 @@ pub fn run() -> Result<()> {
             "--capture" => capture = true,
             "--action" => {
                 let id = args.get(i + 1).ok_or("--action 缺少动作 ID")?;
-                quick = Some(
-                    crate::quick_action_store::QuickActionStore::load()
-                        .resolve(id)?
-                        .pack()?,
-                );
+                quick_ids.push(id.as_str());
                 i += 1;
             }
             "--ui-smoke" => smoke = true,
@@ -638,7 +817,7 @@ pub fn run() -> Result<()> {
         i += 1;
     }
     let interactive_modes = usize::from(capture) + usize::from(smoke) + usize::from(self_test);
-    if quick.is_some() && (!capture || smoke || self_test || all_screens) {
+    if !quick_ids.is_empty() && (!capture || smoke || self_test || all_screens) {
         return Err("--action 仅与 --capture 一起使用；采集来源由动作决定".into());
     }
     if interactive_modes > 1
@@ -647,7 +826,38 @@ pub fn run() -> Result<()> {
     {
         return Err("--capture、--ui-smoke、--self-test 请单独运行".into());
     }
+    Ok(CaptureCommand {
+        output,
+        selected,
+        benchmark,
+        capture,
+        quick_ids,
+        smoke,
+        self_test,
+        all_screens,
+    })
+}
+
+fn run_capture(command: CaptureCommand<'_>) -> Result<()> {
+    let CaptureCommand {
+        output,
+        selected,
+        benchmark,
+        capture,
+        quick_ids,
+        smoke,
+        self_test,
+        all_screens,
+    } = command;
     if capture || smoke {
+        let mut quick = None;
+        for id in quick_ids {
+            quick = Some(
+                crate::quick_action_store::QuickActionStore::load()
+                    .resolve(id)?
+                    .pack()?,
+            );
+        }
         let worker = std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE);
         let status = std::process::Command::new(worker)
             .args(quick.map_or_else(Vec::new, |code| {
@@ -830,6 +1040,93 @@ fn gpu_self_test() -> Result<()> {
 }
 
 #[cfg(test)]
+mod file_argument_tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_option_like_paths_fail_before_access() {
+        for flag in [
+            "--output",
+            "--ocr-file",
+            "--detect-text-file",
+            "--table-file",
+        ] {
+            for value in [
+                None,
+                Some(""),
+                Some("  "),
+                Some("--capture"),
+                Some("--all-screens"),
+                Some("--output"),
+                Some("-h"),
+                Some("--ocr-profile"),
+                Some("--unknown"),
+                Some("a\0b"),
+            ] {
+                let mut args = vec![flag.to_string()];
+                args.extend(value.map(str::to_owned));
+                if flag == "--output" {
+                    assert!(parse_capture_command(&args).is_err(), "{args:?}");
+                } else {
+                    assert!(parse_ocr_command(&args).is_err(), "{args:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capture_modes_check_paths_without_reading_actions_or_the_desktop() {
+        let mixed = [
+            "--capture",
+            "--action",
+            "ocr-copy",
+            "--output",
+            "--all-screens",
+        ]
+        .map(String::from);
+        assert!(parse_capture_command(&mixed).is_err());
+        let interactive = parse_capture_command(&mixed[..3]).unwrap();
+        assert!(interactive.capture);
+        assert_eq!(interactive.quick_ids, ["ocr-copy"]);
+        let desktop =
+            ["--all-screens", "--output", "图.png", "--region", "0,0,2,2"].map(String::from);
+        let export = parse_capture_command(&desktop).unwrap();
+        assert!(export.all_screens);
+        assert_eq!(export.output.as_deref(), Some(Path::new("图.png")));
+        assert_eq!(export.selected.unwrap().width, 2);
+        let benchmark = ["--benchmark", "2", "--output", "a.png"].map(String::from);
+        assert_eq!(
+            parse_capture_command(&benchmark).unwrap().benchmark,
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn explicit_paths_are_preserved_and_duplicate_outputs_rejected() {
+        for path in [
+            "./--capture",
+            r".\--all-screens.png",
+            r"D:\图片\屏幕 1.png",
+            "-name.png",
+        ] {
+            let args = [
+                "--output".into(),
+                path.into(),
+                "--output".into(),
+                "other.png".into(),
+            ];
+            assert!(parse_capture_command(&args).is_err());
+            let capture = parse_capture_command(&args[..2]).unwrap();
+            assert_eq!(capture.output.as_deref(), Some(Path::new(path)));
+            let ocr = parse_ocr_command(&["--ocr-file".into(), path.into()])
+                .unwrap()
+                .unwrap();
+            assert_eq!(ocr.kind, OcrCommandKind::Recognize(path.into()));
+        }
+    }
+}
+
+#[cfg(test)]
 mod ocr_command_tests {
     use super::*;
 
@@ -932,6 +1229,283 @@ mod ocr_command_tests {
         .contains("不能重复指定"));
     }
     #[test]
+    fn text_json_only_accepts_one_recognition_file_and_no_copy_mapping() {
+        for args in [
+            vec!["--ocr-text-json"],
+            vec!["--ocr-text-json", "--ocr-file"],
+            vec!["--ocr-file", "--ocr-text-json"],
+            vec!["--ocr-text-json", "--ocr-self-test"],
+            vec!["--ocr-text-json", "--ocr-self-test-ppocr"],
+            vec!["--ocr-text-json", "--table-file", "a.png"],
+            vec!["--ocr-text-json", "--detect-text-file", "a.png"],
+            vec!["--ocr-text-json", "--capture"],
+            vec!["--ocr-file", "a.png", "--ocr-text-json", "--ocr-text-json"],
+            vec![
+                "--ocr-file",
+                "a.png",
+                "--ocr-text-json",
+                "--ocr-layout",
+                "auto",
+            ],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        let windows = parse(&[
+            "--ocr-file",
+            "a.png",
+            "--ocr-provider",
+            "windows",
+            "--ocr-text-json",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(windows.provider, OcrProvider::Windows);
+        assert!(windows.text_json);
+        let small = parse(&[
+            "--ocr-text-json",
+            "--ocr-profile",
+            "small",
+            "--ocr-file",
+            "a.png",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(small.provider, OcrProvider::Ppocr);
+        assert_eq!(small.profile, OcrProfile::Small);
+        assert!(small.text_json);
+        assert!(!parse(&["--ocr-file", "a.png"]).unwrap().unwrap().text_json);
+    }
+
+    #[test]
+    fn ocr_inputs_json_hashes_bytes_without_decoding_and_preserves_order() {
+        use sha2::{Digest, Sha256};
+        let dir = crate::config_json::TestDir::new("ocr-inputs");
+        let mut args = vec![OCR_INPUTS_FLAG.to_owned()];
+        let mut hashes = Vec::new();
+        for name in ["四.WeBp", "三.jpeg", "二.bmp", "一.PNG"] {
+            // 扩展名符合约定即可，内容特意不是可解码图片。
+            let path = dir.join(name);
+            std::fs::write(&path, name.as_bytes()).unwrap();
+            args.push(path.to_str().unwrap().into());
+            hashes.push(format!("{:x}", Sha256::digest(name.as_bytes())));
+            assert_eq!(
+                ocr_inputs_json(&args).unwrap().unwrap(),
+                serde_json::json!({"kind":"ocr_inputs","sha256":hashes})
+            );
+        }
+        std::fs::write(&args[1], b"abc").unwrap();
+        let report = ocr_inputs_json(&args).unwrap().unwrap();
+        assert_eq!(
+            report["sha256"][0],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(report["sha256"][3], hashes[3]);
+        args.push(args[1].clone());
+        assert!(ocr_inputs_json(&args).is_err());
+    }
+
+    #[test]
+    fn ocr_inputs_json_rejects_mixed_commands_and_never_returns_partial_digests() {
+        let dir = crate::config_json::TestDir::new("ocr-inputs-errors");
+        let path = dir.join("PRIVATE.jpg");
+        std::fs::write(&path, b"abc").unwrap();
+        let local = path.to_str().unwrap();
+        let flag = OCR_INPUTS_FLAG;
+        assert!(ocr_inputs_json(&["--ocr-file".into(), local.into()])
+            .unwrap()
+            .is_none());
+        assert!(ocr_inputs_json(&[flag.into(), local.into()])
+            .unwrap()
+            .is_some());
+        for values in [
+            vec![flag],
+            vec![flag, "relative.png"],
+            vec![flag, "--help"],
+            vec![flag, local, flag],
+            vec![flag, local, "--ocr-text-json"],
+            vec!["--capture", flag, local],
+            vec!["--output", local, flag],
+            vec!["--ocr-file", local, flag],
+        ] {
+            let args = values.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(ocr_inputs_json(&args).is_err());
+        }
+        let bad_type = dir.join("PRIVATE.txt");
+        std::fs::write(&bad_type, b"abc").unwrap();
+        let excessive = dir.join("PRIVATE-large.png");
+        std::fs::File::create(&excessive)
+            .unwrap()
+            .set_len(crate::capture_result_cli::MAX_BYTES + 1)
+            .unwrap();
+        for invalid in [
+            bad_type,
+            excessive,
+            dir.join("PRIVATE-missing.png"),
+            dir.join("OneDrive - example/PRIVATE.png"),
+        ] {
+            let args = [flag.into(), local.into(), invalid.to_str().unwrap().into()];
+            let error = ocr_inputs_json(&args).unwrap_err().to_string();
+            assert!(!error.contains("PRIVATE") && !error.contains("ba7816bf"));
+        }
+    }
+
+    #[test]
+    fn expected_sha256_requires_one_windows_text_file() {
+        let digest = "0123456789abcdef".repeat(4);
+        let flag = "--ocr-expected-sha256";
+        let valid = [
+            "--ocr-file",
+            "example.png",
+            "--ocr-text-json",
+            "--ocr-provider",
+            "windows",
+            flag,
+        ];
+        assert!(parse(&valid).is_err());
+        for bad in [
+            String::new(),
+            digest[..63].to_owned(),
+            format!("{digest}0"),
+            digest.to_uppercase(),
+            "g".repeat(64),
+            "--capture".to_owned(),
+        ] {
+            let mut args = valid.to_vec();
+            args.push(&bad);
+            assert!(parse(&args).is_err());
+        }
+        for args in [
+            vec![flag, &digest],
+            vec![
+                flag,
+                &digest,
+                "--ocr-file",
+                "a.png",
+                "--ocr-provider",
+                "windows",
+            ],
+            vec![flag, &digest, "--ocr-file", "a.png", "--ocr-text-json"],
+            vec![flag, &digest, "--ocr-self-test"],
+            vec![flag, &digest, "--detect-text-file", "a.png"],
+            vec![flag, &digest, "--table-file", "a.png"],
+            vec![flag, &digest, "--capture"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+        let mut args = valid.to_vec();
+        args.push(&digest);
+        let command = parse(&args).unwrap().unwrap();
+        assert_eq!(command.expected_sha256.as_deref(), Some(digest.as_str()));
+        for extra in [
+            [flag, digest.as_str()],
+            ["--ocr-layout", "auto"],
+            ["--ocr-profile", "tiny"],
+        ] {
+            let mut duplicate = args.clone();
+            duplicate.extend(extra);
+            assert!(parse(&duplicate).is_err());
+        }
+        args[4] = "ppocr";
+        assert!(parse(&args).is_err());
+    }
+
+    #[test]
+    fn expected_sha256_binds_frozen_png_and_rejects_replacement_before_ocr() {
+        use sha2::{Digest, Sha256};
+        let directory = crate::config_json::TestDir::new("ocr-digest");
+        let path = directory.join("PRIVATE.png");
+        let pixel = [0, 0, 255, 255];
+        export::save_png_pixels(1, 1, &pixel, &path).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let args = [
+            "--ocr-expected-sha256",
+            &digest,
+            "--ocr-file",
+            path.to_str().unwrap(),
+            "--ocr-provider",
+            "windows",
+            "--ocr-text-json",
+        ];
+        let command = parse(&args).unwrap().unwrap();
+        let plain = parse(&args[2..]).unwrap().unwrap();
+        let text = "  第一行\r\n第二行  ";
+        let recognize = |image: crate::capture::Image| {
+            assert_eq!(image.bgra, pixel);
+            Ok(RecognizedText {
+                text: text.into(),
+                regions: vec![],
+                words: vec![],
+                lines: vec![],
+            })
+        };
+        assert_eq!(
+            recognize_file(&plain, &path, recognize).unwrap(),
+            serde_json::json!({"kind":"ocr","provider":"windows","text":text})
+        );
+        assert!(
+            crate::image_decode::decode_verified_path(&path, &digest, bytes.len() as u64 - 1)
+                .is_err()
+        );
+        let blocked = directory.join("OneDrive - example/PRIVATE.png");
+        let error = crate::image_decode::decode_verified_path(&blocked, &digest, u64::MAX)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "校验图片需要本机非云盘文件");
+        // 识别期间同名文件被替换，回执仍只描述已解码的原图。
+        bytes[0] ^= 1;
+        let receipt = recognize_file(&command, &path, |image| {
+            std::fs::write(&path, &bytes).unwrap();
+            recognize(image)
+        })
+        .unwrap();
+        assert_eq!(
+            receipt,
+            serde_json::json!({"kind":"ocr","provider":"windows","text":text,"input_sha256":digest})
+        );
+        let error = recognize_file(&command, &path, |_| panic!("不应启动 OCR")).unwrap_err();
+        assert_eq!(error.to_string(), "图片 SHA-256 不匹配");
+    }
+
+    #[test]
+    fn text_json_preserves_raw_text_and_omits_geometry_for_both_providers() {
+        let rect = Rect {
+            x: 11,
+            y: 1,
+            width: 20,
+            height: 9,
+        };
+        for provider in ["windows", "ppocr"] {
+            let mut command = parse(&["--ocr-file", "image.png", "--ocr-provider", provider])
+                .unwrap()
+                .unwrap();
+            let original = " \t编号 \"A\" 👩‍🔬\r\nnext line  ";
+            let recognition = |text: &str| RecognizedText {
+                text: text.into(),
+                regions: vec![rect; 2048],
+                words: vec![],
+                lines: vec![],
+            };
+            let full = file_ocr_json(&command, recognition(original)).unwrap();
+            assert!(full.to_string().len() > 65536);
+            assert_eq!(full["text"], original);
+            assert_eq!(full["regions"].as_array().unwrap().len(), 2048);
+            assert!(full.get("filter").is_some());
+            command.text_json = true;
+            for text in [original, ""] {
+                let compact = file_ocr_json(&command, recognition(text)).unwrap();
+                assert_eq!(
+                    compact,
+                    serde_json::json!({
+                        "kind": "ocr", "provider": provider, "text": text,
+                    })
+                );
+                assert!(compact.to_string().len() < 160);
+            }
+        }
+    }
+
+    #[test]
     fn recognition_model_metadata_keeps_original_json_and_never_labels_windows_ppocr() {
         let result = || RecognizedText {
             text: "中文👩‍🔬\r\nsecond".into(),
@@ -999,6 +1573,8 @@ mod ocr_command_tests {
                 provider: OcrProvider::Ppocr,
                 profile: OcrProfile::Tiny,
                 copy_layout: None,
+                text_json: false,
+                expected_sha256: None,
                 kind: OcrCommandKind::Recognize(PathBuf::from("input.png")),
             }),
         );
@@ -1008,6 +1584,8 @@ mod ocr_command_tests {
                 provider: OcrProvider::Windows,
                 profile: OcrProfile::Tiny,
                 copy_layout: None,
+                text_json: false,
+                expected_sha256: None,
                 kind: OcrCommandKind::Recognize(PathBuf::from("input.png")),
             }),
         );
@@ -1017,6 +1595,8 @@ mod ocr_command_tests {
                 provider: OcrProvider::Ppocr,
                 profile: OcrProfile::Tiny,
                 copy_layout: None,
+                text_json: false,
+                expected_sha256: None,
                 kind: OcrCommandKind::SelfTest,
             }),
         );
@@ -1026,6 +1606,8 @@ mod ocr_command_tests {
                 provider: OcrProvider::Windows,
                 profile: OcrProfile::Tiny,
                 copy_layout: None,
+                text_json: false,
+                expected_sha256: None,
                 kind: OcrCommandKind::SelfTest,
             }),
         );
@@ -1040,6 +1622,8 @@ mod ocr_command_tests {
                 provider: OcrProvider::Ppocr,
                 profile: OcrProfile::Tiny,
                 copy_layout: None,
+                text_json: false,
+                expected_sha256: None,
                 kind: OcrCommandKind::Detect(PathBuf::from("input.png")),
             }),
         );
@@ -1080,6 +1664,8 @@ mod ocr_command_tests {
                     provider: OcrProvider::Ppocr,
                     profile: OcrProfile::Tiny,
                     copy_layout: Some(mode),
+                    text_json: false,
+                    expected_sha256: None,
                     kind: OcrCommandKind::Recognize(PathBuf::from("input.png")),
                 }),
             );
@@ -1277,6 +1863,8 @@ mod table_command_tests {
                     provider: OcrProvider::Ppocr,
                     profile,
                     copy_layout: None,
+                    text_json: false,
+                    expected_sha256: None,
                     kind: OcrCommandKind::Table(PathBuf::from("input.png")),
                 })
             );
