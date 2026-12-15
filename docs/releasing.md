@@ -60,7 +60,9 @@ Release 核对标签、Cargo 版本与更新记录，检查和打包通过后创
 
 可用 `cargo test --locked --lib update_public_package_download_and_verify -- --ignored` 从公开清单下载当前正式包，验证版本目录的解压与校验流程。测试只在临时目录准备文件，不启动下载的程序。正式发版前仍需在真实桌面验证更新前后的托盘、快捷键和开机启动项。
 
-GitHub Release 和四个附件公开后，工作流向 [版本清单服务](https://github.com/ceastld/app-updates) 发送 `release-published` 通知。服务校验安装包、便携包及各自的 SHA-256 附件后，再生成并部署版本清单。通知使用 RaiShot 仓库的 `APP_UPDATES_DISPATCH_TOKEN` Secret，凭据只需对清单仓库具有 Contents 写权限。缺少凭据时，工作流会提示，客户端可从 GitHub 查询。
+GitHub Release 和四个附件公开后，[版本清单服务](https://github.com/ceastld/app-updates) 校验安装包、便携包及各自的 SHA-256 附件，再生成并部署版本清单。配置 RaiShot 仓库的 `APP_UPDATES_DISPATCH_TOKEN` Secret 后，工作流会立即发送 `release-published` 通知。凭据只需对清单仓库具有 Contents 写权限。
+
+[RaiShot 补同步](https://github.com/ceastld/app-updates/actions/workflows/reconcile-raishot.yml) 计划在每小时第 17 和 47 分钟运行，不依赖跨仓凭据。清单有变化或线上版本落后时，它会调用原部署流程，仅同步 RaiShot。未配置即时通知或通知失败时，可查看补同步和后续部署结果。发布与清单生效之间可能有延迟。
 
 通知可重跑对应的失败任务，也可在清单仓库手动运行部署工作流，选择 `product=raishot` 同步已经公开的最新正式版本。
 
