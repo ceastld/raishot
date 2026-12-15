@@ -4,7 +4,12 @@
 准备 RaiShot Quicker 依赖；仅显式 -Upload 时上传，默认私有。
 .DESCRIPTION
 只打包已有 Release 产物，不构建、不改版本、不更新或发布动作。
--PreparedZip 可复用已准备包；两条入口都完整核验 ZIP，再生成 .sha256。
+-PreparedZip 可复用已准备包，清单内的包版本和产品版本须同时匹配 -PackageVersion。
+默认完整核验 ZIP，再生成 .sha256。
+.PARAMETER NextPackageOut
+仅与 -PreparedZip 离线使用。核验后向新文件导出 Next 所需的版本和包标识，不上传或生成校验文件。
+.PARAMETER RequireSourceManifest
+新建依赖包时要求来源目录提供正式便携包清单，不能与 -PreparedZip 或 -NextPackageOut 同用。
 .EXAMPLE
 pwsh ./quicker/Publish-Dependency.ps1 -PackageVersion 0.4.9
 .EXAMPLE
@@ -21,7 +26,9 @@ param(
     [string]$QuickerCli,
     [switch]$Upload,
     [switch]$Public,
-    [string]$PreparedZip
+    [string]$PreparedZip,
+    [ValidateNotNullOrEmpty()][string]$NextPackageOut,
+    [switch]$RequireSourceManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +36,7 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.Net.Http
 $publishRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $publishRoot 'Tools/Read-PackageManifest.ps1')
 
 function Resolve-PublishPath([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path) -or $Path -match '^[A-Za-z]:[^\\/]') {
@@ -39,7 +47,11 @@ function Resolve-PublishPath([string]$Path) {
 }
 
 function Assert-PublishLocalPath([string]$Path) {
+    $parents = [Collections.Generic.Stack[string]]::new()
     for ($candidate = $Path; $candidate; $candidate = [IO.Path]::GetDirectoryName($candidate)) {
+        $parents.Push($candidate)
+    }
+    foreach ($candidate in $parents) {
         if (Test-Path -LiteralPath $candidate) {
             # 不读取云端占位文件，也不通过重解析路径写入或清理。
             if (([IO.File]::GetAttributes($candidate) -band 0x441400) -ne 0) {
@@ -49,10 +61,38 @@ function Assert-PublishLocalPath([string]$Path) {
     }
 }
 
-function Get-PublishStreamHash([IO.Stream]$Stream) {
-    $hasher = [Security.Cryptography.SHA256]::Create()
-    try { return [BitConverter]::ToString($hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant() }
-    finally { $hasher.Dispose() }
+function Resolve-NextLocalPath([string]$Path) {
+    $full = Resolve-PublishPath $Path
+    if ($full -match '^[\\/]{2}|[\\/](OneDrive|Dropbox|iCloud|Google Drive)[^\\/]*[\\/]' -or
+        ($IsWindows -and ($full -notmatch '^[a-z]:\\[^:]+$' -or
+         [IO.DriveInfo]::new([IO.Path]::GetPathRoot($full)).DriveType -ne [IO.DriveType]::Fixed))) {
+        throw '-NextPackageOut 仅支持普通本地路径。'
+    }
+    Assert-PublishLocalPath $full
+    return $full
+}
+
+function Write-NextPackage([string]$Path, [object]$Manifest, [string]$Version) {
+    $rai = Get-VerifiedPackageIdentity $Manifest 'cea.rustshot' $Version
+    $json = [ordered]@{ rai = $rai } | ConvertTo-Json -Depth 3
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json)
+    $file = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $file.Write($bytes) } finally { $file.Dispose() }
+}
+
+function Get-PublishStreamHash([IO.Stream]$Stream, [long]$ExpectedLength = $Stream.Length) {
+    $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    try {
+        # ZIP 目录与清单中的长度即使相同，也须与实际解压的数据一致。
+        $buffer = [byte[]]::new(65536)
+        while (($count = $Stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $ExpectedLength -= $count
+            if ($ExpectedLength -lt 0) { throw '文件实际大小超过声明长度。' }
+            $hasher.AppendData($buffer, 0, $count)
+        }
+        if ($ExpectedLength -ne 0) { throw '文件实际大小小于声明长度。' }
+        return [BitConverter]::ToString($hasher.GetHashAndReset()).Replace('-', '').ToLowerInvariant()
+    } finally { $hasher.Dispose() }
 }
 
 function Test-PreparedPackage([IO.Stream]$Stream) {
@@ -60,8 +100,11 @@ function Test-PreparedPackage([IO.Stream]$Stream) {
     try {
         $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($entry in $archive.Entries) {
-            # 当前包只含根目录文件；拒绝目录、路径穿越、ADS 及大小写重复项。
-            if ($entry.FullName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or
+            # 只接受根目录普通文件，拒绝保留设备名、路径穿越、ADS 和大小写重复项。
+            if ($entry.FullName -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z' -or
+                $entry.FullName -match '\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\z)' -or
+                ($entry.ExternalAttributes -band 0x410) -or
+                (($entry.ExternalAttributes -shr 16) -band 0xf000) -notin 0, 0x8000 -or
                 $entry.FullName.EndsWith('.') -or !$entries.TryAdd($entry.FullName, $entry)) {
                 throw "ZIP 条目重复或路径无效：$($entry.FullName)"
             }
@@ -69,25 +112,27 @@ function Test-PreparedPackage([IO.Stream]$Stream) {
         if (!$entries.ContainsKey('manifest.json') -or $entries['manifest.json'].Length -gt 1048576) {
             throw '缺少有效的 manifest.json。'
         }
-        $reader = [IO.StreamReader]::new($entries['manifest.json'].Open(), [Text.UTF8Encoding]::new($false, $true), $true)
-        try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json }
-        finally { $reader.Dispose() }
-        if ($manifest.schema_version -ne 1 -or $manifest.package_name -cne 'cea.rustshot' -or
-            $manifest.package_version -cne $PackageVersion -or $manifest.architecture -cne 'windows-x64') {
-            throw '依赖清单的格式、包名、版本或架构不符。'
-        }
+        $content = $entries['manifest.json'].Open()
+        try { $manifest = Read-PackageManifest $content $entries['manifest.json'].Length }
+        finally { $content.Dispose() }
+        # 复核旧包时以指定的发布版本为准，工作区可能已经进入下一版。
+        $null = Get-VerifiedPackageIdentity $manifest 'cea.rustshot' $PackageVersion
+        if ($manifest.files -isnot [array]) { throw '文件清单必须是数组。' }
         $records = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($file in $manifest.files) {
             if ($file.path -isnot [string] -or $file.path -ieq 'manifest.json' -or
                 !$entries.ContainsKey($file.path) -or !$records.TryAdd($file.path, $file) -or
-                $file.sha256 -isnot [string] -or $file.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+                $file.sha256 -isnot [string] -or $file.sha256 -cnotmatch '\A[a-fA-F0-9]{64}\z' -or
                 ($file.bytes -isnot [long] -and $file.bytes -isnot [int]) -or $file.bytes -lt 0) {
                 throw '文件清单存在缺失、重复或无效记录。'
+            }
+            if ($file.bytes -eq 0 -and $file.path -match '\.(exe|dll)\z') {
+                throw "程序或运行库不能为空：$($file.path)"
             }
             $entry = $entries[$file.path]
             $payload = $entry.Open()
             try {
-                if ($entry.Length -ne $file.bytes -or (Get-PublishStreamHash $payload) -ine $file.sha256) {
+                if ($entry.Length -ne $file.bytes -or (Get-PublishStreamHash $payload $file.bytes) -ine $file.sha256) {
                     throw "文件大小或 SHA-256 不符：$($file.path)"
                 }
             } finally { $payload.Dispose() }
@@ -97,6 +142,10 @@ function Test-PreparedPackage([IO.Stream]$Stream) {
         $ocr = Get-Content -LiteralPath (Join-Path $publishRoot 'dependencies/ppocr-cpu.json') -Raw | ConvertFrom-Json
         foreach ($name in @('raishot.exe', 'raishot-gpui.exe', 'raishot-cli.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md') + $vcFiles) {
             if (!$records.ContainsKey($name)) { throw "依赖包缺少必需文件：$name" }
+        }
+        if ($manifest.runtime -isnot [pscustomobject] -or $manifest.ocr_runtime -isnot [pscustomobject] -or
+            $manifest.runtime.files -isnot [array] -or $manifest.ocr_runtime.files -isnot [array]) {
+            throw '运行库清单必须是包含文件数组的对象。'
         }
         foreach ($group in @(@{ actual=@($manifest.runtime.files); expected=$vcFiles },
                 @{ actual=@($manifest.ocr_runtime.files); expected=@($ocr.runtime.files.name) })) {
@@ -202,12 +251,28 @@ function Test-PublishedPackage([object]$Package, [long]$Bytes, [string]$Sha256) 
 
 if ($Public -and !$Upload) { throw '-Public 必须与 -Upload 同用；默认仅准备，上传默认私有。' }
 if (!$OutputDirectory) { $OutputDirectory = "dist/quicker/releases/$PackageVersion" }
-if ($PreparedZip) { $zipPath = Resolve-PublishPath $PreparedZip }
+$exportNext = $PSBoundParameters.ContainsKey('NextPackageOut')
+if ($RequireSourceManifest -and ($PSBoundParameters.ContainsKey('PreparedZip') -or $exportNext)) {
+    throw '-RequireSourceManifest 只适用于新建依赖包，不能与 -PreparedZip 或 -NextPackageOut 同用。'
+}
+if ($exportNext) {
+    if (!$PreparedZip -or $Upload -or $Public) { throw '-NextPackageOut 仅支持离线核验 -PreparedZip，不能同时上传。' }
+    $parsed = $null
+    if (![version]::TryParse($PackageVersion, [ref]$parsed) -or !$parsed.ToString().Equals($PackageVersion)) {
+        throw 'Next 需要有效的三段依赖版本。'
+    }
+    $nextPath = Resolve-NextLocalPath $NextPackageOut
+    $zipPath = Resolve-NextLocalPath $PreparedZip
+    if ($nextPath -ieq "$zipPath.sha256" -or (Test-Path -LiteralPath $nextPath)) {
+        throw 'Next 输出文件已存在或与校验文件同名，请指定新文件。'
+    }
+} elseif ($PreparedZip) { $zipPath = Resolve-PublishPath $PreparedZip }
 else {
     $arguments = @{ PackageVersion=$PackageVersion; SourceDirectory=$SourceDirectory
         OutputDirectory=$OutputDirectory; IncludeProjectNotices=$true }
     if ($RuntimeDirectory) { $arguments.RuntimeDirectory = $RuntimeDirectory }
     if ($OcrRuntimeDirectory) { $arguments.OcrRuntimeDirectory = $OcrRuntimeDirectory }
+    if ($RequireSourceManifest) { $arguments.RequireSourceManifest = $true }
     $prepared = & (Join-Path $publishRoot 'package-quicker.ps1') @arguments
     $zipPath = [string]$prepared.zip_path
 }
@@ -221,7 +286,13 @@ try {
     $checksum = "$sha256  $([IO.Path]::GetFileName($zipPath))"
     if ([IO.File]::Exists($checksumPath)) {
         if ([IO.File]::ReadAllText($checksumPath).Trim() -cne $checksum) { throw '已有 .sha256 内容不同，未覆盖。' }
-    } else { [IO.File]::WriteAllText($checksumPath, "$checksum`n", [Text.UTF8Encoding]::new($false)) }
+    } elseif (!$exportNext) {
+        [IO.File]::WriteAllText($checksumPath, "$checksum`n", [Text.UTF8Encoding]::new($false))
+    }
+    if ($exportNext) {
+        Write-NextPackage $nextPath $manifest $PackageVersion
+        return
+    }
     $status = 'prepared'
     $downloadUrl = $null
     if ($Upload) {

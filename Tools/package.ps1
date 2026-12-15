@@ -7,7 +7,10 @@
 app-local VC++ 运行库（vcruntime140／vcruntime140_1／msvcp140／msvcp140_1）、
 ONNX Runtime（按 dependencies/ppocr-cpu.json 固定 bytes／SHA 核对）和 manifest.json；
 只有 OCR 模型与字典在运行时按需下载。相同包版本只允许复用相同内容，
-内容变化必须提高 PackageVersion。相对路径都相对仓库根目录。
+内容变化必须提高 PackageVersion。cea.rustshot 依赖的包版本须与 Cargo.toml 产品版本一致，
+并始终附带项目许可和第三方声明。来源目录有 manifest.json 时，按正式便携包清单复核
+三个程序和所有运行库。-RequireSourceManifest 要求清单存在。
+相对路径都相对仓库根目录。
 .EXAMPLE
 pwsh Tools/package.ps1 -IncludeProjectNotices
 .EXAMPLE
@@ -27,7 +30,8 @@ param(
     [string]$OcrRuntimeDirectory = '',
     [ValidateNotNullOrEmpty()][string]$ReadmePath = 'assets/PORTABLE-README.txt',
     [ValidateNotNullOrEmpty()][string]$StagingDirectory = 'target/package-staging',
-    [switch]$IncludeProjectNotices
+    [switch]$IncludeProjectNotices,
+    [switch]$RequireSourceManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,6 +42,7 @@ $taskLegacyBrands = @('RabShot', 'Kirie', 'RustShot')
 $taskRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
+. (Join-Path $PSScriptRoot 'Read-PackageManifest.ps1')
 
 function Get-TaskFullPath {
     param([Parameter(Mandatory = $true)][string]$Path)
@@ -50,6 +55,16 @@ function Get-TaskFullPath {
     return [System.IO.Path]::GetFullPath($Path)
 }
 
+function Get-TaskProjectNotices([string]$Name, [bool]$Include) {
+    # 依赖包的离线核验和上传都要求项目许可与第三方声明。
+    if ($Name -cne 'cea.rustshot' -and !$Include) { return }
+    foreach ($notice in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+        @{ name = $notice; path = (Join-Path $taskRoot $notice); dll = $false; pe = $false }
+    }
+    @{ name = 'LICENSE-GPUI-APACHE.txt'; path = (Join-Path $taskRoot 'vendor/gpui/LICENSE-APACHE'); dll = $false; pe = $false }
+    @{ name = 'LICENSE-OmniTrigger.txt'; path = (Join-Path $taskRoot 'vendor/omnitrigger/LICENSE'); dll = $false; pe = $false }
+}
+
 function Assert-NoReparseAncestor {
     param([Parameter(Mandatory = $true)][string]$Path)
     # 写入和清理前拒绝符号链接、junction 等重解析路径，避免越出指定目录。
@@ -57,8 +72,9 @@ function Assert-NoReparseAncestor {
     while (-not [string]::IsNullOrEmpty($taskCurrent)) {
         if (Test-Path -LiteralPath $taskCurrent) {
             $taskItem = Get-Item -LiteralPath $taskCurrent -Force
-            if (($taskItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw "路径包含重解析点，请指定普通目录：$taskCurrent"
+            # ReparsePoint、Offline、RecallOnOpen、RecallOnDataAccess
+            if (([int]$taskItem.Attributes -band 0x441400) -ne 0) {
+                throw "路径包含重解析点或云端占位文件，请指定普通目录：$taskCurrent"
             }
         }
         $taskParent = [System.IO.Directory]::GetParent($taskCurrent)
@@ -132,6 +148,41 @@ function Get-TaskFileRecord {
     }
 }
 
+# 只把清单当作校验依据。读哪些文件仍由打包器自身决定。
+function Get-TaskSourceRecords([string]$Directory, [string]$Version, [bool]$Required) {
+    $path = Join-Path $Directory 'manifest.json'
+    Assert-NoReparseAncestor $path
+    if (!(Test-Path -LiteralPath $path)) {
+        if ($Required) { throw '来源目录缺少便携包 manifest.json，请使用完整解压的正式便携包。' }
+        return
+    }
+    $stream = [IO.File]::OpenRead($path)
+    try { $source = Read-PackageManifest $stream $stream.Length }
+    finally { $stream.Dispose() }
+    try { $null = Get-VerifiedPackageIdentity $source 'rustshot' $Version }
+    catch { throw "来源便携包必须与本次发布相符。$($_.Exception.Message)" }
+    if ($source.files -isnot [array] -or !$source.files.Count) { throw '来源便携包缺少文件清单。' }
+    $records = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($record in $source.files) {
+        if ($record -isnot [pscustomobject] -or $record.path -isnot [string] -or
+            $record.path -notmatch '\A[a-zA-Z0-9_.-]+\z' -or $records.ContainsKey($record.path) -or
+            ($record.bytes -isnot [int] -and $record.bytes -isnot [long]) -or $record.bytes -lt 0 -or
+            $record.sha256 -isnot [string] -or $record.sha256 -cnotmatch '\A[0-9a-fA-F]{64}\z') {
+            throw '来源便携包文件记录无效或重复。'
+        }
+        $records.Add($record.path, $record)
+    }
+    return $records
+}
+
+function Assert-TaskSourceRecord($Records, $Actual) {
+    $expected = $Records[$Actual.path]
+    if ($null -eq $expected -or !$expected.path.Equals($Actual.path) -or $expected.bytes -le 0 -or
+        $expected.bytes -ne $Actual.bytes -or $expected.sha256 -ine $Actual.sha256) {
+        throw "暂存文件 $($Actual.path) 与来源便携包清单不一致，请重新核对版本和文件。"
+    }
+}
+
 function Test-TaskJsonEquivalent {
     param([object]$Left, [object]$Right)
     # JSON 对象字段顺序和排版不影响内容；数组顺序、字段名、值与新增项仍严格比较。
@@ -145,16 +196,13 @@ function Test-TaskJsonEquivalent {
     if ($Left -is [bool] -or $Right -is [bool]) {
         return ($Left -is [bool] -and $Right -is [bool] -and $Left -eq $Right)
     }
-    $taskNumberTypes = @('System.Byte', 'System.SByte', 'System.Int16', 'System.UInt16',
-        'System.Int32', 'System.UInt32', 'System.Int64', 'System.UInt64',
-        'System.Single', 'System.Double', 'System.Decimal')
+    # PS 5.1 与 7 的 JSON 整数类型不同，清单版本和字节数不能用浮点数代替。
+    $taskNumberTypes = @('System.Int32', 'System.Int64')
     $taskLeftNumber = $taskNumberTypes -contains $Left.GetType().FullName
     $taskRightNumber = $taskNumberTypes -contains $Right.GetType().FullName
     if ($taskLeftNumber -or $taskRightNumber) {
         if (-not $taskLeftNumber -or -not $taskRightNumber) { return $false }
-        # PS 5.1 与 7 的 JSON 整数类型不同；清单内的版本和文件大小按数值比较。
-        try { return ([decimal]$Left -eq [decimal]$Right) }
-        catch { return $false }
+        return ($Left -eq $Right)
     }
     if ($Left -is [System.Array] -or $Right -is [System.Array]) {
         if (-not ($Left -is [System.Array]) -or -not ($Right -is [System.Array]) -or
@@ -200,22 +248,20 @@ function Test-TaskZipContent {
         $taskSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach ($taskEntry in $taskArchive.Entries) {
             # 不解压已有包；完整比对根目录文件名，拒绝重复条目与额外目录。
-            if (-not $ExpectedFiles.ContainsKey($taskEntry.FullName) -or -not $taskSeen.Add($taskEntry.FullName)) {
+            if (($taskEntry.ExternalAttributes -band 0x410) -or
+                (($taskEntry.ExternalAttributes -shr 16) -band 0xf000) -notin 0, 0x8000 -or
+                -not $ExpectedFiles.ContainsKey($taskEntry.FullName) -or -not $taskSeen.Add($taskEntry.FullName)) {
                 return $false
             }
             $taskExpected = $ExpectedFiles[$taskEntry.FullName]
             if ($taskEntry.FullName -ceq 'manifest.json') {
                 $taskManifestStream = $taskEntry.Open()
-                $taskManifestReader = $null
                 try {
-                    $taskStrictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
-                    $taskManifestReader = New-Object System.IO.StreamReader($taskManifestStream, $taskStrictUtf8, $true)
-                    $taskExistingManifest = $taskManifestReader.ReadToEnd() | ConvertFrom-Json
+                    $taskExistingManifest = Read-PackageManifest $taskManifestStream $taskEntry.Length
                     if (-not (Test-TaskJsonEquivalent -Left $taskExistingManifest -Right $ExpectedManifest)) {
                         return $false
                     }
                 } finally {
-                    if ($null -ne $taskManifestReader) { $taskManifestReader.Dispose() }
                     $taskManifestStream.Dispose()
                 }
                 continue
@@ -239,8 +285,36 @@ function Test-TaskZipContent {
     }
 }
 
+$taskCargoPath = Join-Path $taskRoot 'Cargo.toml'
+$taskCargoText = [System.IO.File]::ReadAllText($taskCargoPath)
+$taskPackageSection = [regex]::Match($taskCargoText, '(?ms)^\[package\]\s*\r?\n(?<body>.*?)(?=^\[|\z)')
+$taskProductVersionMatch = [regex]::Match($taskPackageSection.Groups['body'].Value, '(?m)^version\s*=\s*"(?<version>[^"\r\n]+)"\s*$')
+if (-not $taskPackageSection.Success -or -not $taskProductVersionMatch.Success) {
+    throw '无法从 Cargo.toml 的 [package] 读取产品版本。'
+}
+$taskProductVersion = $taskProductVersionMatch.Groups['version'].Value
+if ([string]::IsNullOrWhiteSpace($PackageVersion)) { $PackageVersion = $taskProductVersion }
+# 版本目录更新要求目录名、包版本与程序版本一致。动作最低版本可以滞后。
+if ($PackageName -ieq 'cea.rustshot' -and $PackageName -cne 'cea.rustshot') {
+    throw '依赖包名必须使用小写 cea.rustshot。'
+}
+if ($PackageName -ceq 'cea.rustshot' -and
+    ![string]::Equals($PackageVersion, $taskProductVersion, [StringComparison]::Ordinal)) {
+    throw "cea.rustshot 包版本 $PackageVersion 与 Cargo.toml 产品版本 $taskProductVersion 不一致。请核对 Release 产物并使用匹配的 -PackageVersion 重新打包。"
+}
+
 $taskSource = Get-TaskFullPath -Path $SourceDirectory
 $taskOutput = Get-TaskFullPath -Path $OutputDirectory
+$taskSourceRecords = $null
+if ($PackageName -ceq 'cea.rustshot') {
+    $taskSourceRecords = Get-TaskSourceRecords $taskSource $taskProductVersion $RequireSourceManifest.IsPresent
+    if ($null -ne $taskSourceRecords) {
+        if ([string]::IsNullOrWhiteSpace($RuntimeDirectory)) { $RuntimeDirectory = $taskSource }
+        if ([string]::IsNullOrWhiteSpace($OcrRuntimeDirectory)) { $OcrRuntimeDirectory = $taskSource }
+    }
+} elseif ($RequireSourceManifest) {
+    throw '-RequireSourceManifest 仅用于从便携包创建 cea.rustshot 依赖。'
+}
 if ([string]::IsNullOrWhiteSpace($RuntimeDirectory)) {
     $taskVswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path -LiteralPath $taskVswhere -PathType Leaf)) { throw '未找到 vswhere.exe；请用 -RuntimeDirectory 指定 VC++ x64 CRT 目录。' }
@@ -255,16 +329,6 @@ $taskStage = Join-Path $taskQaBase ([Guid]::NewGuid().ToString('N'))
 $taskOwnedFiles = New-Object 'System.Collections.Generic.List[string]'
 $taskStageCreated = $false
 
-
-$taskCargoPath = Join-Path $taskRoot 'Cargo.toml'
-$taskCargoText = [System.IO.File]::ReadAllText($taskCargoPath)
-$taskPackageSection = [regex]::Match($taskCargoText, '(?ms)^\[package\]\s*\r?\n(?<body>.*?)(?=^\[|\z)')
-$taskProductVersionMatch = [regex]::Match($taskPackageSection.Groups['body'].Value, '(?m)^version\s*=\s*"(?<version>[^"\r\n]+)"\s*$')
-if (-not $taskPackageSection.Success -or -not $taskProductVersionMatch.Success) {
-    throw '无法从 Cargo.toml 的 [package] 读取产品版本。'
-}
-$taskProductVersion = $taskProductVersionMatch.Groups['version'].Value
-if ([string]::IsNullOrWhiteSpace($PackageVersion)) { $PackageVersion = $taskProductVersion }
 # 包版本为三段；分发 ZIP 文件名使用四段 Windows 版本形式。
 try { $taskParsedVersion = [System.Version]::Parse("$PackageVersion.0") }
 catch { throw "包版本超出有效范围：$PackageVersion" }
@@ -299,24 +363,15 @@ foreach ($taskOcrFile in $taskOcrManifest.runtime.files) {
     if (-not (Test-Path -LiteralPath $taskOcrPath -PathType Leaf)) {
         throw "缺少 ONNX Runtime 文件：$taskOcrPath。请先运行一次 OCR 生成缓存，或用 -OcrRuntimeDirectory 指定已解压目录。"
     }
-    $taskOcrRecord = Get-TaskFileRecord -Path $taskOcrPath -PackagePath $taskOcrFile.name
-    if ($taskOcrRecord.bytes -ne [int64]$taskOcrFile.bytes -or $taskOcrRecord.sha256 -ne $taskOcrFile.sha256.ToLowerInvariant()) {
-        throw "ONNX Runtime 文件与固定清单不符：$taskOcrPath"
-    }
+    Assert-NoReparseAncestor -Path $taskOcrPath
     $taskIsDll = $taskOcrFile.name.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)
-    $taskInputs += @{ name = $taskOcrFile.name; path = $taskOcrPath; dll = $taskIsDll; pe = $taskIsDll }
+    $taskInputs += @{ name = $taskOcrFile.name; path = $taskOcrPath; dll = $taskIsDll; pe = $taskIsDll; pin = $taskOcrFile }
 }
 $taskReadmePath = Get-TaskFullPath -Path $ReadmePath
 if (Test-Path -LiteralPath $taskReadmePath) {
     $taskInputs += @{ name = 'README.txt'; path = $taskReadmePath; dll = $false; pe = $false }
 }
-if ($IncludeProjectNotices) {
-    foreach ($taskNoticeName in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
-        $taskInputs += @{ name = $taskNoticeName; path = (Join-Path $taskRoot $taskNoticeName); dll = $false; pe = $false }
-    }
-    $taskInputs += @{ name = 'LICENSE-GPUI-APACHE.txt'; path = (Join-Path $taskRoot 'vendor/gpui/LICENSE-APACHE'); dll = $false; pe = $false }
-    $taskInputs += @{ name = 'LICENSE-OmniTrigger.txt'; path = (Join-Path $taskRoot 'vendor/omnitrigger/LICENSE'); dll = $false; pe = $false }
-}
+$taskInputs += @(Get-TaskProjectNotices $PackageName $IncludeProjectNotices)
 
 foreach ($taskInput in $taskInputs) {
     if (-not (Test-Path -LiteralPath $taskInput.path -PathType Leaf)) {
@@ -345,6 +400,14 @@ try {
         $taskOwnedFiles.Add($taskStagedPath)
         if ($taskInput.pe) { Assert-X64Pe -Path $taskStagedPath -IsDll $taskInput.dll }
         $taskRecord = Get-TaskFileRecord -Path $taskStagedPath -PackagePath $taskInput.name
+        # 使用即将放进 ZIP 的副本校验固定清单，包含未列入 PE 检查的许可文件。
+        if ($taskInput.ContainsKey('pin') -and
+            ($taskRecord.bytes -ne [int64]$taskInput.pin.bytes -or $taskRecord.sha256 -ine $taskInput.pin.sha256)) {
+            throw "ONNX Runtime 文件与固定清单不符：$($taskInput.path)"
+        }
+        if ($null -ne $taskSourceRecords -and $taskInput.pe) {
+            Assert-TaskSourceRecord $taskSourceRecords $taskRecord
+        }
         $taskRecords += $taskRecord
         $taskExpected.Add($taskInput.name, $taskRecord)
     }
@@ -391,6 +454,9 @@ try {
         Assert-NoReparseAncestor -Path $taskFinalZip
         if (-not (Test-Path -LiteralPath $taskFinalZip -PathType Leaf) -or
             -not (Test-TaskZipContent -Path $taskFinalZip -ExpectedFiles $taskExpected -ExpectedManifest $taskExpectedManifest)) {
+            if ($PackageName -ceq 'cea.rustshot') {
+                throw "已有同版本包与本次内容不同，禁止覆盖：$taskFinalZip。请核对产物，内容变更需发布新的产品版本。"
+            }
             throw "已有同版本包与本次内容不同，禁止覆盖：$taskFinalZip。请提高 PackageVersion。"
         }
         $taskReused = $true

@@ -7,9 +7,19 @@ function Get-RustShotActionSource {
     $taskYaml = [IO.File]::ReadAllText((Join-Path $taskRoot 'program.source.yaml'))
     foreach ($taskKey in @('package_name', 'package_version')) {
         $taskValues = @($taskData.variables | Where-Object key -eq $taskKey)
-        if ($taskValues.Count -ne 1) { throw "动作变量不唯一：$taskKey" }
+        if ($taskValues.Count -ne 1 -or $taskValues[0].key -isnot [string] -or
+            !$taskKey.Equals($taskValues[0].key) -or $taskValues[0].default -isnot [string]) {
+            throw "动作变量 $taskKey 必须唯一，并使用同名文本默认值。"
+        }
+        $taskValue = $taskValues[0].default
+        if ($taskKey -ceq 'package_name' -and !$taskValue.Equals('cea.rustshot')) {
+            throw '动作源的 package_name 必须为 cea.rustshot，请核对动作源目录。'
+        }
+        # 单独检查重复声明，避免第二项使用引号或改过缩进时只读到第一项。
+        $taskDeclarations = [regex]::Matches($taskYaml, ('(?im)^[ \t]*-[ \t]+["'']?key["'']?[ \t]*:[ \t]*["'']?' + $taskKey + '["'']?[ \t]*(?:#.*)?\r?$'))
         $taskMatch = [regex]::Match($taskYaml, ('(?m)^  - key: ' + $taskKey + '\r?\n    varType: text\r?\n    default: (?<value>[^\r\n]+)'))
-        if (-not $taskMatch.Success -or $taskMatch.Groups['value'].Value.Trim("'", '"') -cne $taskValues[0].default) {
+        if ($taskDeclarations.Count -ne 1 -or !$taskMatch.Success -or
+            $taskMatch.Groups['value'].Value -cnotin @($taskValue, "'$taskValue'", ('"' + $taskValue + '"'))) {
             throw "V1/V2 动作的 $taskKey 不一致，请先同步动作源。"
         }
     }

@@ -1,14 +1,15 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-按 Quicker 动作默认值调用 Tools/package.ps1，生成可下载的便携依赖。
+调用 Tools/package.ps1，按当前产品版本生成可下载的便携依赖。
 .DESCRIPTION
-通用打包逻辑在 Tools/package.ps1；本脚本只提供 Quicker 包名、动作版本、
-说明文件、本机 VC++ 运行库目录与暂存目录的默认值。参数与旧版保持一致。
+省略 PackageVersion 时由 Tools/package.ps1 读取 Cargo.toml 产品版本。
+正式发布使用 -RequireSourceManifest，默认从解压的便携包复用经清单核对的运行库。
+打包不会修改动作源中的最低依赖版本。
 .EXAMPLE
 .\package-quicker.ps1
 .EXAMPLE
-.\package-quicker.ps1 -SourceDirectory target/iteration-next/release -PackageVersion 0.4.2
+.\package-quicker.ps1 -SourceDirectory target/iteration-next/release -IncludeProjectNotices
 #>
 [CmdletBinding()]
 param(
@@ -16,11 +17,12 @@ param(
     [ValidateNotNullOrEmpty()][string]$OutputDirectory = 'dist/quicker',
     [ValidatePattern('^[a-z0-9][a-z0-9._-]*$')][string]$PackageName = 'cea.rustshot',
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
-    [string]$PackageVersion = ((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'quicker/action/data.json') -Raw | ConvertFrom-Json).variables | Where-Object key -eq 'package_version' | ForEach-Object default),
-    [ValidateNotNullOrEmpty()][string]$RuntimeDirectory = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Redist\MSVC\14.51.36231\x64\Microsoft.VC145.CRT',
+    [string]$PackageVersion = '',
+    [string]$RuntimeDirectory = '',
     [string]$OcrRuntimeDirectory = '',
     [ValidateNotNullOrEmpty()][string]$ReadmePath = 'quicker/PORTABLE-README.txt',
-    [switch]$IncludeProjectNotices
+    [switch]$IncludeProjectNotices,
+    [switch]$RequireSourceManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,5 +36,6 @@ $taskArguments = @{
     ReadmePath = $ReadmePath
     StagingDirectory = 'target/qa/quicker-package'
     IncludeProjectNotices = $IncludeProjectNotices
+    RequireSourceManifest = $RequireSourceManifest
 }
 & (Join-Path $PSScriptRoot 'Tools/package.ps1') @taskArguments

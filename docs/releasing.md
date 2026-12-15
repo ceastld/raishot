@@ -71,16 +71,22 @@ GitHub Release 和四个附件公开后，工作流向 [版本清单服务](http
 
 ## 同步发布 Quicker 动作
 
-GitHub Release 不会自动发布 Quicker 依赖或更新动作；需要另外完成以下步骤。动作源、维护脚本与分享链接见 [Quicker 集成](../quicker/README.md)。
+RaiShot 可独立发布。需要同时更新已有 Quicker V2 分享时，再执行以下步骤。账号写回和分享更新使用令牌 API，无需启动 Quicker.exe。上传依赖包仍需单独配置发布 CLI。
 
-1. 下载本版 Release 的便携 ZIP，核对发布的 SHA256 及包内清单。复用其中三个 EXE 和运行库，以包名 `cea.rustshot`、同一三段版本重新打包，不在本机重新编译 Release。
+新建 `cea.rustshot` 依赖时，`package-quicker.ps1` 默认使用根 `Cargo.toml` 的产品版本。手动指定的 `-PackageVersion` 也须与之相同。打包不会提高动作源中的最低依赖版本。
+
+正式发布时，先用发布页的 SHA-256 核对便携 ZIP，再将它解压到空目录。将该目录传给 `-SourceDirectory` 并加 `-RequireSourceManifest`。脚本要求来源清单为 `rustshot`、`windows-x64`，包版本和产品版本均须与当前产品一致。三个 EXE、四个 VC++ DLL 和两个 ONNX DLL 在暂存后按清单逐个核对大小和 SHA-256。运行库默认取自解压目录，显式指定的替代文件也必须匹配。清单只能证明文件与清单一致，仍需核对下载的 ZIP。
+
+本地开发目录没有清单时，可以省略 `-RequireSourceManifest`，继续使用显式指定或自动查找的运行库。有清单时始终校验。使用 `pwsh ./Tools/verify-package-version.ps1` 和 `pwsh ./Tools/verify-next-package.ps1` 可离线检查来源和待发布 ZIP 的拒绝条件。
+
+复用 `-PreparedZip` 时，清单的 `package_version` 和 `product_version` 必须都是与 `-PackageVersion` 完全相同的三段版本字符串。旧版包按指定版本核对，允许工作区已经升级。若有差异，请检查来源 Release 和对应产物，勿改写清单或覆盖已发布的包。
+
+1. 运行 `pwsh ./quicker/Publish-Dependency.ps1 -PackageVersion <版本> -SourceDirectory <已核对的便携包解压目录> -RequireSourceManifest`，复用本版程序和运行库，生成同版本的 `cea.rustshot` 依赖。
 2. 使用 `quicker/Publish-Dependency.ps1 -PackageVersion <版本> -PreparedZip <Quicker包路径> -Upload -Public` 上传公开依赖，确认匿名完整回下载的大小与 SHA256 一致；结果未知时先查线上状态，不重复上传。
 3. 同步 `quicker/action/data.json` 与 `program.source.yaml` 的 `package_version`，补充 `quicker/release-notes/<版本>.md`，运行 `quicker/Test-Action.ps1` 与 `quicker/Test-ActionMetadata.ps1`。
-4. 确认本机 V1 与账号 V2 原动作的身份后，分别预检、写回并读回；保留图标、分享关系和用户设置。V2 账号写回后还需客户端同步拉取。
-5. 对 V1 原动作执行 `qkrpc action publish --id <本机动作ID> --preflight --changelog-file <本版说明>`，再用 `qkrpc action update` 的同一 ID 和说明更新原分享。核对公开页版本、更新说明与公开状态；页面介绍只保留功能、使用与升级信息。
-6. 使用原动作的 `verify` 参数检查新依赖确实可下载、完整校验并跳过程序启动。更新 [Quicker 当前版本](../quicker/README.md)；升级运行中的程序前，从旧版托盘正常退出。
-
-仅修改已有分享的更新说明时，可用 `quicker action get --id <V1本机动作ID>` 读取当前远端正文，再用 `quicker action update --id <同一ID> --changelog <说明>` 重存；这里使用本机动作 ID，分享页 ID 不能替代。该命令不读取本机未发布修改，不能用来发布新动作代码。
+4. 按[令牌更新示例](../quicker/README.md#用令牌更新已有-v2-动作及分享)调用 `Update-AccountAction.ps1 -Backend Api`。分别传入账号动作 ID、对应的分享 ID 和本版说明。预览时确认目标、依赖版本和修改项，再用同一组参数加 `-Apply -Publish -ExpectedPlan $preview.plan`。
+5. 确认回执中的分享修订已递增，核对公开页和本版说明。若结果未确认，先核对账号与分享状态，避免重复提交。无需再用 V1 发布同一份分享。
+6. 更新[动作版本说明](../quicker/README.md)。在有客户端的测试机上等待同步后，用原动作的 `verify` 参数检查依赖下载和完整校验。该检查不会启动 RaiShot。
 
 ## 失败与重跑
 
