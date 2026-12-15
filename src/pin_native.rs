@@ -873,6 +873,12 @@ pub(crate) fn place_initial_pin_with_completion(
                         }),
                         cx,
                     );
+                    // 首帧和截图交接完成后再启动选字，隐藏分组等首次显示。
+                    if show {
+                        if let Some(pin) = window.downcast::<crate::pin_view::PinView>() {
+                            let _ = pin.update(cx, |view, w, cx| view.start_auto_ocr(w, cx));
+                        }
+                    }
                 }
                 return;
             }

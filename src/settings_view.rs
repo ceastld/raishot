@@ -91,7 +91,10 @@ impl SettingsTab {
                 "框选、控件吸附与截图内容",
                 "Selection, control snapping and capture content"
             ),
-            Self::Pin => tr!("贴图恢复与滚轮缩放", "Pin restore and wheel zoom"),
+            Self::Pin => tr!(
+                "自动识别文字、恢复、缩放与标题",
+                "Auto OCR, restore, zoom and titles"
+            ),
             Self::Translation => tr!(
                 "识别出的文字译成哪种语言",
                 "Which language recognized text is translated into"
@@ -928,6 +931,7 @@ impl SettingsView {
                 view.preferences = previous.clone();
                 let field = match id {
                     "settings-pin-restore" => &mut view.preferences.pin_restore,
+                    "settings-pin-auto-ocr" => &mut view.preferences.pin_auto_ocr,
                     "settings-magnifier" => &mut view.preferences.magnifier,
                     "settings-guides" => &mut view.preferences.guides,
                     "settings-auto-adsorb" => &mut view.preferences.auto_adsorb,
@@ -1072,6 +1076,16 @@ impl SettingsView {
                     )
             }
             SettingsTab::Pin => {
+                let auto_ocr = self.toggle_row(
+                    "settings-pin-auto-ocr",
+                    tr!("贴图时自动识别文字", "Auto OCR on new pins"),
+                    tr!(
+                        "识别后可直接拖选文字。大图和长图会自动跳过，仍可按 O 手动识别。",
+                        "Drag to select recognized text. Large or long images are skipped. Press O to run OCR manually."
+                    ),
+                    self.preferences.pin_auto_ocr,
+                    cx,
+                );
                 let restore = self.toggle_row(
                     "settings-pin-restore",
                     tr!("保留最近关闭的贴图", "Keep recently closed pins"),
@@ -1082,6 +1096,10 @@ impl SettingsView {
                 let anchor = self.pin_settings(cx);
                 let title = self.pin_title_settings(cx);
                 column
+                    .child(
+                        widgets::section(tr!("文字识别", "OCR"), palette)
+                            .child(widgets::card(surface, [auto_ocr])),
+                    )
                     .child(
                         widgets::section(tr!("关闭与恢复", "Close and restore"), palette)
                             .child(widgets::card(surface, [restore])),

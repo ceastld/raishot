@@ -159,7 +159,7 @@ impl PinView {
         })?;
         // 必须先检查预算。失败不得提交文字、清空 redo 或采样/分配整图。
         self.export_projection(preliminary)?;
-        let (rect, scene, mask) = if let Some(c) = &self.canvas {
+        let (rect, scene) = if let Some(c) = &self.canvas {
             let (result, changed) = c.update(cx, |v, cx| {
                 let before = v.editor.document.edit_revision();
                 if let Err(error) = v.try_finish_content() {
@@ -183,33 +183,57 @@ impl PinView {
                     if !scene.errors.is_empty() {
                         return Err(scene.errors.join(";").into());
                     }
-                    let mask = v
-                        .editor
-                        .lasso_draft
-                        .as_ref()
-                        .or(v.editor.document.crop_mask.as_ref())
-                        .cloned();
-                    Ok((rect, scene, mask))
+                    Ok((rect, scene))
                 })();
                 (result, changed)
             });
             if changed {
                 self.redo_edits.clear();
             }
-            let (rect, scene, mask) = result?;
-            (rect, scene, mask)
+            result?
         } else {
-            (full, Arc::new(Scene::default()), None)
+            (full, Arc::new(Scene::default()))
         };
         let (projection, presentation) = self.export_projection(rect)?;
-        Ok(UserExportSnapshot {
+        Ok(self.snapshot_from_scene(scene, projection, presentation, self.state.opacity, cx))
+    }
+    /// 自动识别只读已稳定的内容，不提交编辑、不释放鼠标，也不按窗口缩放分配像素。
+    pub(crate) fn auto_ocr_snapshot(&self, rect: Rect, cx: &mut App) -> Result<UserExportSnapshot> {
+        self.require_processing_image_available()?;
+        let projection = OutputProjection::new(rect, 1.)?;
+        let scene = match &self.canvas {
+            Some(canvas) => canvas.update(cx, |view, _| view.prepared_scene()),
+            None if self.capture_source.is_none() => Arc::new(Scene::default()),
+            None => return Err("截图贴图文档尚未安装".into()),
+        };
+        if !scene.errors.is_empty() {
+            return Err(scene.errors.join(";").into());
+        }
+        Ok(self.snapshot_from_scene(scene, projection, None, 255, cx))
+    }
+    fn snapshot_from_scene(
+        &self,
+        scene: Arc<Scene>,
+        projection: OutputProjection,
+        presentation: Option<PresentationOutputPlan>,
+        opacity: u8,
+        cx: &App,
+    ) -> UserExportSnapshot {
+        UserExportSnapshot {
             projection,
-            opacity: self.state.opacity,
+            opacity,
             source: self.image.clone(),
             fill: self.vector_text_fill(),
-            canvas: full,
+            canvas: Rect::full(self.image_size.0, self.image_size.1),
             scene,
-            mask,
+            mask: self.canvas.as_ref().and_then(|canvas| {
+                let editor = &canvas.read(cx).editor;
+                editor
+                    .lasso_draft
+                    .as_ref()
+                    .or(editor.document.crop_mask.as_ref())
+                    .cloned()
+            }),
             presentation,
             capture_pixels: self.capture_pixels.clone(),
             cursor: self.canvas.as_ref().and_then(|canvas| {
@@ -227,7 +251,7 @@ impl PinView {
                         },
                     })
             }),
-        })
+        }
     }
     /// 预检和快照共享同一整张外框栅格预算；不分别舍入内容与装饰宽高。
     fn export_projection(

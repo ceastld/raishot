@@ -61,6 +61,8 @@ impl From<Image> for PinImageInput {
     }
 }
 
+#[path = "pin_auto_ocr.rs"]
+mod auto_ocr;
 #[path = "ocr_find_ui.rs"]
 pub(crate) mod find_ui;
 #[path = "pin_ocr_local_retry.rs"]
@@ -303,6 +305,7 @@ pub struct PinView {
     pub(crate) processing_image_unavailable: bool,
     processing_request: u64,
     ocr_task: ocr_task::TaskSlot<TextSelectionStamp>,
+    auto_ocr: auto_ocr::State,
     ocr_progress: ocr_progress_host::ProgressState,
     processing_probe: processing::ProcessingProbe,
     processing_force_borrowed_geometry: bool,
@@ -1098,6 +1101,7 @@ impl PinView {
                     state.zoom,
                     (p.width, p.height),
                 );
+                let preferences = crate::preferences::Preferences::load();
                 let view = cx.new(|_| Self {
                     original,
                     image,
@@ -1144,6 +1148,7 @@ impl PinView {
                     processing_image_unavailable: false,
                     processing_request: 0,
                     ocr_task: Default::default(),
+                    auto_ocr: auto_ocr::State::new(&preferences, vector_text.is_some()),
                     ocr_progress: Default::default(),
                     processing_probe: Default::default(),
                     processing_force_borrowed_geometry: false,
@@ -1159,7 +1164,7 @@ impl PinView {
                     window_sizing,
                     last_scale_factor: window.scale_factor(),
                     wheel: Default::default(),
-                    pin_zoom_anchor: crate::preferences::Preferences::load().pin_zoom_anchor,
+                    pin_zoom_anchor: preferences.pin_zoom_anchor,
                     wheel_settings: crate::capture_interaction::wheel_settings(),
                     text: None,
                     pin_local_ocr: None,
@@ -2401,6 +2406,7 @@ impl PinView {
         ocr_task::blocks_close(self.processing, self.ocr_task.is_active())
     }
     fn cancel_ocr_task(&mut self) {
+        self.auto_ocr = auto_ocr::State::Off;
         self.clear_pin_ocr_progress();
         // 完整会话关闭／来源失效同时释放局部固定输入与独立 Owner。
         self.pin_local_ocr = None;
@@ -2463,17 +2469,13 @@ impl PinView {
             }
         };
         let stamp = self.text_selection_source(cx);
-        let (origin, progress_roi) = if let Some(canvas) = &self.canvas {
+        let progress_roi = if let Some(canvas) = &self.canvas {
             match canvas.read(cx).output_rect() {
-                Ok(rect) => (
-                    (rect.x as f32, rect.y as f32),
-                    crate::geometry::Rect {
-                        x: rect.x,
-                        y: rect.y,
-                        width: image.width,
-                        height: image.height,
-                    },
-                ),
+                Ok(rect) => crate::geometry::Rect {
+                    width: image.width,
+                    height: image.height,
+                    ..rect
+                },
                 Err(error) => {
                     self.status = error.to_string();
                     cx.notify();
@@ -2481,10 +2483,7 @@ impl PinView {
                 }
             }
         } else {
-            (
-                (0., 0.),
-                crate::geometry::Rect::full(image.width, image.height),
-            )
+            crate::geometry::Rect::full(image.width, image.height)
         };
         // 输出准备失败不取消旧请求；来源失效和真正替换才撤销旧回执资格。
         let profile = if qr {
@@ -2588,14 +2587,6 @@ impl PinView {
                     ocr_task::Outcome::Completed((text, grid, region, warning)) => {
                         // 当前正文与局部 Binding 共享这一批实际 DTO；不镜像重建识别结果。
                         let text = Arc::new(text);
-                        // 新增缓存仅持紧凑布局；不克隆识别 DTO 或截图像素。
-                        v.copy_layout = (!qr && v.copy_layout_generation != u64::MAX).then(|| {
-                            ocr_copy::ParagraphCopy::new(
-                                text.copy_layout(),
-                                stamp,
-                                v.copy_layout_generation,
-                            )
-                        });
                         // 只有主动表格任务安装结构，普通文字 OCR 不推断或缓存表格。
                         v.table_copy =
                             (!qr && table && v.copy_layout_generation != u64::MAX).then(|| {
@@ -2607,18 +2598,6 @@ impl PinView {
                                     region,
                                 )
                             });
-                        v.text_selection = (!qr).then(|| {
-                            let mut selection =
-                                crate::pin_text_selection::SelectionText::from_recognized(&text);
-                            selection.translate(origin.0, origin.1);
-                            selection
-                        });
-                        v.text_selection_stamp = Some(stamp);
-                        v.text_source = if qr {
-                            ocr_clipboard::TextSource::Qr
-                        } else {
-                            ocr_clipboard::TextSource::Ocr
-                        };
                         v.text_mode = !qr;
                         v.status = if text.text.is_empty() {
                             tr!("未识别到文字", "No text recognized").into()
@@ -2631,9 +2610,14 @@ impl PinView {
                         } else {
                             crate::tray::shortcut_help::pin_ocr_selection_hint().into()
                         };
-                        v.text = Some(Arc::clone(&text));
-                        if !qr {
-                            v.install_pin_sensitive(&text, progress_roi, cx);
+                        if qr {
+                            v.text = Some(text);
+                            v.text_selection_stamp = Some(stamp);
+                            v.text_source = ocr_clipboard::TextSource::Qr;
+                        } else {
+                            let selection =
+                                crate::pin_text_selection::SelectionText::from_recognized(&text);
+                            v.install_ocr_selection(&text, selection, stamp, progress_roi, cx);
                             v.install_pin_local_input(local_input, text, cx);
                         }
                         if table && copy {
@@ -2680,6 +2664,24 @@ impl PinView {
             });
         })
         .detach();
+    }
+    fn install_ocr_selection(
+        &mut self,
+        text: &Arc<crate::recognition::RecognizedText>,
+        mut selection: crate::pin_text_selection::SelectionText,
+        stamp: TextSelectionStamp,
+        roi: crate::geometry::Rect,
+        cx: &App,
+    ) {
+        selection.translate(roi.x as f32, roi.y as f32);
+        self.copy_layout = (self.copy_layout_generation != u64::MAX).then(|| {
+            ocr_copy::ParagraphCopy::new(text.copy_layout(), stamp, self.copy_layout_generation)
+        });
+        self.text_selection = Some(selection);
+        self.text_selection_stamp = Some(stamp);
+        self.text_source = ocr_clipboard::TextSource::Ocr;
+        self.text = Some(Arc::clone(text));
+        self.install_pin_sensitive(text, roi, cx);
     }
     pub(crate) fn selected_text(&self) -> Option<String> {
         if !self.text_mode {
@@ -3148,6 +3150,8 @@ impl PinView {
     }
     fn validate_text_overlay(&mut self, cx: &App) {
         let current = self.text_selection_source(cx);
+        self.auto_ocr
+            .validate_source(current, self.copy_layout_generation);
         // 尚在识别时没有 SelectionText stamp，必须单独核活动请求的源与代次。
         if self.ocr_task.is_active()
             && !self
@@ -5018,7 +5022,7 @@ impl Render for PinView {
                         if v.color_pick {
                             v.observe_color_keys(window, cx);
                         }
-                        if v.text_mode {
+                        if v.text_mode || v.auto_ocr.ready() {
                             cx.notify();
                         }
                     });
@@ -5121,6 +5125,8 @@ impl Render for PinView {
                 eprintln!("贴图阴影更新失败：{error}");
             }
         }
+        let auto_text_hovered =
+            !self.text_mode && self.auto_text_hit(w.mouse_position(), w.modifiers(), w, cx);
         let mut root = div()
             .id("pin-image-root")
             .size_full()
@@ -5149,6 +5155,8 @@ impl Render for PinView {
                 }
             } else if self.color_pick && self.gesture.is_none() {
                 gpui::CursorStyle::Crosshair
+            } else if auto_text_hovered {
+                gpui::CursorStyle::IBeam
             } else if self.state.locked {
                 gpui::CursorStyle::Arrow
             } else if self.gesture.is_some() {
@@ -5397,7 +5405,8 @@ impl Render for PinView {
                         cx.notify();
                         return;
                     }
-                    if v.text_mode {
+                    if v.text_mode || v.auto_text_hit(e.position, e.modifiers, w, cx) {
+                        v.text_mode = true;
                         v.clear_find_preview();
                         v.finish_text_selection_drag();
                         v.text_tools_ready = false;
@@ -5445,7 +5454,7 @@ impl Render for PinView {
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|v, e: &gpui::MouseMoveEvent, w, cx| {
+            .on_mouse_move(cx.listener(move |v, e: &gpui::MouseMoveEvent, w, cx| {
                 v.track_corner_overlays(e.position, w, cx);
                 if v.saving {
                     return;
@@ -5453,7 +5462,10 @@ impl Render for PinView {
                 if v.text_drag_move(e, w, cx) || v.drag_move(e, w, cx) {
                     return;
                 }
-                if v.text_mode {
+                // 自动识别待选时只在文字命中变化时刷新光标，避免随鼠标移动反复重绘。
+                if v.text_mode
+                    || auto_text_hovered != v.auto_text_hit(e.position, e.modifiers, w, cx)
+                {
                     cx.notify();
                 }
                 if v.color_pick {

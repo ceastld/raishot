@@ -739,6 +739,9 @@ impl PinView {
                 && IsWindowVisible(h).as_bool() != show
             {
                 let _ = ShowWindowAsync(h, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                if show {
+                    self.start_auto_ocr(window, cx);
+                }
             }
         }
         Ok(())

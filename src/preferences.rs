@@ -149,6 +149,7 @@ pub struct Preferences {
     pub ocr_warmup: crate::ppocr::WarmupMode,
     pub history: bool,
     pub pin_restore: bool,
+    pub pin_auto_ocr: bool,
     pub pin_zoom_anchor: ZoomAnchor,
     /// 贴图可视标题条在图片下方或上方。
     pub pin_title_position: crate::pin_title::TitlePosition,
@@ -201,6 +202,7 @@ impl Default for Preferences {
             ocr_warmup: crate::ppocr::WarmupMode::Standby,
             history: false,
             pin_restore: true,
+            pin_auto_ocr: true,
             pin_zoom_anchor: ZoomAnchor::Pointer,
             pin_title_position: Default::default(),
             magnifier: true,
@@ -931,6 +933,7 @@ struct SettingsFile {
     ocr_warmup: String,
     history: bool,
     restore_closed_pins: bool,
+    pin_auto_ocr: bool,
     pin_zoom_anchor: String,
     pin_title_position: String,
     remote_display: String,
@@ -991,6 +994,7 @@ impl From<&Preferences> for SettingsFile {
             ocr_warmup: p.ocr_warmup.as_str().into(),
             history: p.history,
             restore_closed_pins: p.pin_restore,
+            pin_auto_ocr: p.pin_auto_ocr,
             pin_zoom_anchor: p.pin_zoom_anchor.wire_name().into(),
             pin_title_position: p.pin_title_position.wire_name().into(),
             remote_display: p.remote_display.wire_name().into(),
@@ -1102,6 +1106,7 @@ impl SettingsFile {
             ocr_warmup: crate::ppocr::WarmupMode::parse(&self.ocr_warmup).unwrap_or_default(),
             history: self.history,
             pin_restore: self.restore_closed_pins,
+            pin_auto_ocr: self.pin_auto_ocr,
             pin_zoom_anchor: ZoomAnchor::from_wire(&self.pin_zoom_anchor).unwrap_or_default(),
             pin_title_position: crate::pin_title::TitlePosition::from_wire(
                 &self.pin_title_position,
@@ -1472,6 +1477,23 @@ mod tests {
             assert_eq!(restored.pin_zoom_anchor, ZoomAnchor::Pointer);
             assert_eq!(restored.hotkey(), preferences.hotkey());
             assert_eq!(restored.custom_hotkey, preferences.custom_hotkey);
+        }
+    }
+
+    #[test]
+    fn pin_auto_ocr_defaults_on_and_round_trips_independently() {
+        assert!(Preferences::default().pin_auto_ocr);
+        assert!(Preferences::parse_legacy_ini("version=1\n").pin_auto_ocr);
+        let dir = TestPreferencesDirectory::new();
+        std::fs::write(dir.config(), r#"{"restore_closed_pins":false}"#).unwrap();
+        let mut prefs = Preferences::load_at(&dir.config());
+        assert!(prefs.pin_auto_ocr);
+        for enabled in [false, true] {
+            prefs.pin_auto_ocr = enabled;
+            prefs.save_at(&dir.config()).unwrap();
+            prefs = Preferences::load_at(&dir.config());
+            assert_eq!(prefs.pin_auto_ocr, enabled);
+            assert!(!prefs.pin_restore);
         }
     }
 
