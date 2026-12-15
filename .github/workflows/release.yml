@@ -1,7 +1,7 @@
 # 发版构建：Release 编译三个 EXE，打包 app-local VC++ 运行库与固定 ONNX Runtime；
 # OCR 模型与字典不进包，由程序运行时从固定官方源按需下载并校验。
 name: Release
-run-name: Release · ${{ github.event_name == 'push' && github.ref_name || inputs.package_version || '验包' }}
+run-name: Release · ${{ (github.event_name == 'push' || inputs.publish) && github.ref_name || inputs.package_version || '验包' }}
 
 on:
   push:
@@ -10,12 +10,16 @@ on:
   workflow_dispatch:
     inputs:
       package_version:
-        description: "可留空使用 Cargo 版本；仅构建验包，不创建 Release"
+        description: "可留空使用 Cargo 版本"
         required: false
         type: string
+      publish:
+        description: 仅从匹配的版本标签正式发布，默认只验包
+        type: boolean
+        default: false
 
 concurrency:
-  group: release-${{ github.event_name }}-${{ github.ref }}-${{ inputs.package_version }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -26,8 +30,12 @@ jobs:
     name: 校验版本与发布说明
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.package_version }}
+      reuse: ${{ steps.ci.outputs.reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +45,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_VERSION_INPUT: ${{ inputs.package_version }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
           $ErrorActionPreference = 'Stop'
           $cargo = Get-Content -LiteralPath Cargo.toml -Raw
@@ -46,9 +55,7 @@ jobs:
             throw '无法从 Cargo.toml 的 [package] 读取产品版本'
           }
           $version = $productVersion.Groups['version'].Value
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag') {
-            $version = $env:GITHUB_REF_NAME.Substring(1)
-          } elseif (-not [string]::IsNullOrWhiteSpace($env:PACKAGE_VERSION_INPUT)) {
+          if (-not [string]::IsNullOrWhiteSpace($env:PACKAGE_VERSION_INPUT)) {
             $version = $env:PACKAGE_VERSION_INPUT
           }
           if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
@@ -56,6 +63,9 @@ jobs:
           }
           if ($version -ne $productVersion.Groups['version'].Value) {
             throw "包版本 $version 与 Cargo.toml 产品版本 $($productVersion.Groups['version'].Value) 不一致"
+          }
+          if ($env:PUBLISH -eq 'true' -and $env:GITHUB_REF -cne "refs/tags/v$version") {
+            throw "发布必须从匹配的 v$version 标签运行"
           }
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $escapedVersion = [regex]::Escape($version)
@@ -68,8 +78,28 @@ jobs:
           "package_version=$version" >> $env:GITHUB_OUTPUT
           "包版本：$version；提交：$env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
 
+      - name: 核对同一提交的主分支 CI
+        id: ci
+        if: github.event_name == 'push' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1"
+          if gh api "$endpoint" | jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+            .workflow_runs[0] | .head_repository.full_name == $repo and
+            .head_sha == $sha and .head_branch == "main" and .event == "push" and
+            .path == ".github/workflows/ci.yml" and .conclusion == "success"
+          ' >/dev/null; then
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+            echo "复用 $GITHUB_SHA 已通过的主分支 CI。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "无法核实同一提交的主分支 CI，重新运行检查。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   checks:
     needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -329,8 +359,12 @@ jobs:
 
   publish:
     name: 发布 GitHub Release
-    needs: [checks, build]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [prepare, checks, build]
+    if: >-
+      !cancelled() && (github.event_name == 'push' || inputs.publish) && github.ref_type == 'tag' &&
+      needs.prepare.result == 'success' && needs.build.result == 'success' &&
+      (needs.checks.result == 'success' ||
+       (needs.checks.result == 'skipped' && needs.prepare.outputs.reuse == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -364,6 +398,8 @@ jobs:
             $assets += @($file, $checksum)
           }
           # 列表接口包含有权限读取的草稿；按 tag 的 REST 接口不能可靠查到草稿。
+          $target = gh api "repos/$env:GITHUB_REPOSITORY/commits/refs%2Ftags%2F$env:GITHUB_REF_NAME" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $target -cne $env:GITHUB_SHA) { throw '标签提交已变化，停止发布' }
           $pages = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
           if ($LASTEXITCODE -ne 0) { throw '查询已有 Release 失败' }
           $matches = @(foreach ($page in ($pages | ConvertFrom-Json -NoEnumerate)) {
@@ -409,6 +445,19 @@ jobs:
             }
           }
           if ($release.draft) {
+            $uploaded = gh api "repos/$env:GITHUB_REPOSITORY/releases/$($release.id)"
+            if ($LASTEXITCODE -ne 0) { throw '读取草稿资产失败' }
+            $draft = $uploaded | ConvertFrom-Json
+            if (-not $draft.draft -or $draft.tag_name -cne $env:GITHUB_REF_NAME -or
+                @($draft.assets).Count -ne $assets.Count) { throw '草稿状态、标签或资产数量不匹配' }
+            foreach ($path in $assets) {
+              $file = Get-Item -LiteralPath $path
+              $remote = @($draft.assets | Where-Object name -CEQ $file.Name)
+              if ($remote.Count -ne 1 -or $remote[0].state -ne 'uploaded' -or $remote[0].size -ne $file.Length -or
+                  $remote[0].digest -ine "sha256:$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)") {
+                throw "远端资产核验失败：$($file.Name)"
+              }
+            }
             gh release edit $env:GITHUB_REF_NAME --draft=false --latest --repo $env:GITHUB_REPOSITORY
             if ($LASTEXITCODE -ne 0) { throw '发布 Release 草稿失败' }
           }
@@ -417,6 +466,7 @@ jobs:
   notify-update-api:
     name: 通知版本检查服务
     needs: publish
+    if: "!cancelled() && needs.publish.result == 'success'"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
