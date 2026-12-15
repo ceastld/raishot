@@ -2594,12 +2594,16 @@ impl CaptureView {
     pub fn prepared_scene(&mut self) -> Arc<Scene> {
         let stamp = self.editor.scene_stamp();
         if self.scene_stamp != Some(stamp) {
+            let probe = (*crate::text_input::TYPING_PROBE).then(std::time::Instant::now);
             self.scene = Arc::new(self.scene.updated_live(
                 &self.editor.annotations(),
                 &self.source_pixels(),
                 self.editor.live_stroke_draft_index(),
                 &self.editor.live_object_indices(),
             ));
+            if let Some(started) = probe {
+                eprintln!("PROBE scene_update {:?}", started.elapsed());
+            }
             self.scene_stamp = Some(stamp);
             if let Some(error) = self.scene.errors.first() {
                 self.status = error.clone();
@@ -2938,6 +2942,9 @@ impl CaptureView {
         Ok((anchor, if press.dragged { hit(point) } else { anchor }))
     }
     pub fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.tool == Tool::Text && crate::text_input::start_typing_probe().is_some() {
+            eprintln!("PROBE mouse_down");
+        }
         crate::remote_display::observe_input_source();
         if self.long_clip_down(e, window, cx) {
             return;

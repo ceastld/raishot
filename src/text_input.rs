@@ -5,7 +5,7 @@ use gpui::{
     point, px, size, Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Pixels,
     TextLayout, UTF16Selection, WeakEntity, Window,
 };
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock, time::Instant};
 #[path = "text_edit_boundary.rs"]
 pub(crate) mod edit_boundary;
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -538,6 +538,35 @@ impl CaptureView {
         true
     }
 }
+// 仅在进程启动前设置 RUSTSHOT_TYPING_PROBE=1 时跟踪文字输入到绘制的耗时。
+pub(crate) static TYPING_PROBE: LazyLock<bool> =
+    LazyLock::new(|| std::env::var("RUSTSHOT_TYPING_PROBE").as_deref() == Ok("1"));
+static INPUT_STARTED: parking_lot::Mutex<Option<Instant>> = parking_lot::const_mutex(None);
+
+pub(crate) fn start_typing_probe() -> Option<Instant> {
+    let now = (*TYPING_PROBE).then(Instant::now)?;
+    *INPUT_STARTED.lock() = Some(now);
+    Some(now)
+}
+
+pub(crate) fn trace_text_render() {
+    if *TYPING_PROBE {
+        let started = *INPUT_STARTED.lock();
+        if let Some(t) = started {
+            eprintln!("PROBE render_start {:?}", t.elapsed());
+        }
+    }
+}
+
+pub(crate) fn trace_draft_paint() {
+    if *TYPING_PROBE {
+        let started = INPUT_STARTED.lock().take();
+        if let Some(t) = started {
+            eprintln!("PROBE draft_paint {:?}", t.elapsed());
+        }
+    }
+}
+
 impl EntityInputHandler for CaptureView {
     fn text_for_range(
         &mut self,
@@ -581,7 +610,11 @@ impl EntityInputHandler for CaptureView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let started = start_typing_probe();
         self.input_replace(r, text, false, None);
+        if let Some(t) = started {
+            eprintln!("PROBE input_replace {:?}", t.elapsed());
+        }
         cx.notify();
     }
     fn replace_and_mark_text_in_range(
@@ -592,7 +625,11 @@ impl EntityInputHandler for CaptureView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let started = start_typing_probe();
         self.input_replace(r, text, true, selected);
+        if let Some(t) = started {
+            eprintln!("PROBE input_mark {:?}", t.elapsed());
+        }
         cx.notify();
     }
     fn bounds_for_range(

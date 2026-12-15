@@ -487,6 +487,7 @@ pub(crate) fn radius_value_pill(
 }
 impl Render for CaptureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::text_input::trace_text_render();
         if self.quick_action.recipe.is_some() {
             cx.defer_in(window, |view, window, cx| {
                 view.maybe_start_quick_action(window, cx)
@@ -2003,6 +2004,7 @@ impl Render for CaptureView {
                     canvas(
                         |_, _, _| (),
                         move |bounds, _, window, cx| {
+                            crate::text_input::trace_draft_paint();
                             let origin = point(px(local.x / scale), px(local.y / scale));
                             let map_rect = |rect: Bounds<gpui::Pixels>| {
                                 let shape = ShapeBounds {
