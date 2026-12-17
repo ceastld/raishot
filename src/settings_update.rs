@@ -67,7 +67,7 @@ struct UpdateHint(String);
 
 impl Render for UpdateHint {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         div()
             .p_2()
             .rounded_md()
@@ -284,7 +284,7 @@ impl SettingsView {
     }
 
     pub(super) fn update_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let current = update_check::Version::current();
         let new_version = self.update.available();
@@ -323,13 +323,7 @@ impl SettingsView {
             Phase::Finished | Phase::Idle
                 if self.update.latest.is_some() && new_version.is_none() =>
             {
-                Some(
-                    tr!(
-                        "上次检查未发现较新版本。",
-                        "No newer version found at the last check."
-                    )
-                    .into(),
-                )
+                Some(tr!("上次检查时已是最新版本。", "Up to date at the last check.").into())
             }
             _ => None,
         };
@@ -351,7 +345,8 @@ impl SettingsView {
         .when(!checking, |button| {
             button.on_click(cx.listener(|view, _, _, cx| view.check_for_updates(cx)))
         });
-        let mut rows = vec![widgets::row(
+        let mut rows = vec![widgets::general_row(
+            toolbar_icons::Icon::CloudDownload,
             trf!("当前版本 {}", "Current version {}", current),
             status,
             palette,
@@ -406,6 +401,7 @@ impl SettingsView {
                 .into_any_element(),
             );
         }
-        widgets::section(tr!("更新", "Updates"), palette).child(widgets::card(surface, rows))
+        widgets::section(tr!("软件更新", "Software updates"), palette)
+            .child(widgets::card(surface, rows))
     }
 }

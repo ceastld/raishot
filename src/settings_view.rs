@@ -83,10 +83,7 @@ impl SettingsTab {
     }
     fn description(self) -> &'static str {
         match self {
-            Self::General => tr!(
-                "外观、启动、本机历史与更新",
-                "Appearance, startup, local history and updates"
-            ),
+            Self::General => tr!("本页设置更改后自动保存", "Changes are saved automatically"),
             Self::Capture => tr!(
                 "框选、控件吸附与截图内容",
                 "Selection, control snapping and capture content"
@@ -116,9 +113,9 @@ impl SettingsTab {
     fn icon(self) -> Icon {
         match self {
             Self::General => Icon::Settings,
-            Self::Capture => Icon::Capture,
+            Self::Capture => Icon::RegionRect,
             Self::Pin => Icon::Pin,
-            Self::Translation => Icon::Text,
+            Self::Translation => Icon::Translate,
             Self::Hotkeys => Icon::Keyboard,
             Self::Save => Icon::Save,
             Self::Toolbar => Icon::Toolbar,
@@ -571,26 +568,17 @@ impl SettingsView {
         .top(px(0.))
         .size_full()
     }
-    fn theme_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn theme_row(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::theme::ThemeMode;
-        let palette = crate::theme::palette(cx);
-        let surface = widgets::surface(cx);
-        let mut choices = widgets::segmented(surface);
-        for (mode, id, label) in [
-            (
-                ThemeMode::System,
-                "settings-theme-system",
-                tr!("跟随系统", "System"),
-            ),
-            (
-                ThemeMode::Light,
-                "settings-theme-light",
-                tr!("浅色", "Light"),
-            ),
-            (ThemeMode::Dark, "settings-theme-dark", tr!("深色", "Dark")),
+        let palette = widgets::palette(cx);
+        let mut choices = div().flex().gap_3();
+        for (mode, id) in [
+            (ThemeMode::System, "settings-theme-system"),
+            (ThemeMode::Light, "settings-theme-light"),
+            (ThemeMode::Dark, "settings-theme-dark"),
         ] {
             choices = choices.child(
-                widgets::segment(id, label, crate::theme::mode(cx) == mode, palette, surface)
+                widgets::theme_choice(id, mode, crate::theme::mode(cx) == mode, palette)
                     .child(self.settings_probe(id))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.save_theme(mode, cx);
@@ -598,23 +586,21 @@ impl SettingsView {
                     })),
             );
         }
-        widgets::row(
-            tr!("主题", "Theme"),
-            Some(
-                tr!(
-                    "默认跟随 Windows 系统外观，也可固定为浅色或深色。",
-                    "Follows the Windows appearance by default, or stays light or dark."
-                )
-                .into(),
+        appearance_row(
+            Icon::Theme,
+            tr!("界面主题", "Theme"),
+            tr!(
+                "跟随 Windows 外观，或固定使用浅色或深色。",
+                "Match Windows or always use light or dark mode."
             ),
+            choices,
+            stacked,
             palette,
         )
-        .child(choices)
-        .into_any_element()
     }
-    fn language_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn language_row(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::i18n::LanguageMode;
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let mut choices = widgets::segmented(surface);
         // 语言名称保持各自原文，误切换后仍能认出要选的项。
@@ -635,6 +621,8 @@ impl SettingsView {
                     palette,
                     surface,
                 )
+                .flex_1()
+                .px_1()
                 .child(self.settings_probe(id))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.save_language(mode, cx);
@@ -642,23 +630,21 @@ impl SettingsView {
                 })),
             );
         }
-        widgets::row(
-            tr!("语言", "Language"),
-            Some(
-                tr!(
-                    "默认跟随 Windows 显示语言；已打开的窗口立即切换。",
-                    "Follows the Windows display language by default; open windows switch immediately."
-                )
-                .into(),
+        appearance_row(
+            Icon::Globe,
+            tr!("显示语言", "Display language"),
+            tr!(
+                "更改后，已打开的窗口会立即切换语言。",
+                "Open windows switch languages immediately."
             ),
+            choices,
+            stacked,
             palette,
         )
-        .child(choices)
-        .into_any_element()
     }
     fn ocr_profile_row(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::ppocr::OcrProfile;
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let mut choices = widgets::segmented(surface);
         for (profile, id, label) in [
@@ -704,7 +690,7 @@ impl SettingsView {
     }
     fn ocr_warmup_row(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::ppocr::WarmupMode;
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let mut choices = widgets::segmented(surface);
         for (mode, id, label) in [
@@ -811,7 +797,7 @@ impl SettingsView {
         cx.notify();
     }
     fn sidebar(&self, width: f32, band: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let mut tabs = div()
             .id("settings-tabs-scroll")
@@ -820,9 +806,9 @@ impl SettingsView {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .px_2()
-            .pt_1()
+            .gap_1()
+            .px_3()
+            .pt_2()
             .pb_3();
         for page in MainPage::CONTENT {
             let selected = self.page == page;
@@ -847,10 +833,14 @@ impl SettingsView {
         tabs = tabs.child(
             div()
                 .flex_shrink_0()
-                .mt_3()
-                .mb_1()
-                .px_3()
+                .mx_3()
+                .mt_4()
+                .pt_4()
+                .pb_1()
+                .border_t_1()
+                .border_color(rgb(surface.line))
                 .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(palette.muted))
                 .child(MainPage::Settings.title()),
         );
@@ -877,36 +867,45 @@ impl SettingsView {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(surface.page))
-            .child(titlebar::brand(band, cx))
+            .bg(rgb(surface.sidebar))
+            .border_r_1()
+            .border_color(rgb(surface.line))
+            .child(titlebar::brand(band))
             .child(tabs)
-            .child(
-                div().flex_shrink_0().px_2().child(
-                    nav_item(
-                        MainPage::Help.id(),
-                        MainPage::Help.icon(),
-                        tr!("帮助", "Help"),
-                        self.page == MainPage::Help,
-                        palette,
-                        surface,
-                    )
-                    .child(self.settings_probe(MainPage::Help.id()))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if view.page != MainPage::Help {
-                            view.status.clear();
-                        }
-                        view.show_page(MainPage::Help, cx)
-                    })),
-                ),
-            )
             .child(
                 div()
                     .flex_shrink_0()
-                    .px_5()
+                    .mx_3()
                     .py_3()
-                    .text_size(px(11.))
-                    .text_color(rgb(palette.muted))
-                    .child(trf!("版本 {}", "Version {}", env!("CARGO_PKG_VERSION"))),
+                    .border_t_1()
+                    .border_color(rgb(surface.line))
+                    .child(
+                        nav_item(
+                            MainPage::Help.id(),
+                            MainPage::Help.icon(),
+                            tr!("帮助", "Help"),
+                            self.page == MainPage::Help,
+                            palette,
+                            surface,
+                        )
+                        .when(width >= 184., |help| {
+                            help.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(palette.muted))
+                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                            )
+                        })
+                        .child(self.settings_probe(MainPage::Help.id()))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if view.page != MainPage::Help {
+                                view.status.clear();
+                            }
+                            view.show_page(MainPage::Help, cx)
+                        })),
+                    ),
             )
     }
     pub(crate) fn toggle_row(
@@ -917,12 +916,17 @@ impl SettingsView {
         value: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
-        widgets::row(title, Some(description.into()), palette)
-            .id(id)
+        let row = if id == "settings-history" {
+            widgets::general_row(Icon::History, title, Some(description.into()), palette)
+        } else {
+            widgets::row(title, Some(description.into()), palette)
+        };
+        row.id(id)
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(palette.hover)))
+            .active(|style| style.opacity(0.8))
             .child(widgets::switch(value, palette, surface))
             .child(self.settings_probe(id))
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -970,24 +974,20 @@ impl SettingsView {
     }
 }
 impl SettingsView {
-    fn tab_content(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let palette = crate::theme::palette(cx);
+    fn tab_content(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
-        let column = div()
-            .w_full()
-            .max_w(px(760.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_6();
+        let column = div().w_full().flex_shrink_0().flex().flex_col().gap_6();
         match self.tab {
             SettingsTab::General => {
-                let theme = self.theme_row(cx);
-                let language = self.language_row(cx);
+                let stacked = width < 640.;
+                let theme = self.theme_row(stacked, cx);
+                let language = self.language_row(stacked, cx);
+                let startup = self.autostart_row(cx);
                 let history = self.toggle_row(
                     "settings-history",
-                    tr!("保留本机截图历史", "Keep local capture history"),
-                    tr!("默认关闭；开启后只在本机保留完成的图片，最多 50 张、256 MiB、30 天。", "Off by default; when on, finished images are kept on this PC only, up to 50 images, 256 MiB and 30 days."),
+                    tr!("保留截图历史", "Keep capture history"),
+                    tr!("仅保存在本机，最多 50 张，合计不超过 256 MiB，最长保留 30 天。", "Keep finished images on this PC for up to 30 days, limited to 50 images and 256 MiB in total."),
                     self.preferences.history,
                     cx,
                 );
@@ -996,10 +996,9 @@ impl SettingsView {
                         widgets::section(tr!("外观", "Appearance"), palette)
                             .child(widgets::card(surface, [theme, language])),
                     )
-                    .child(self.autostart_settings(cx))
                     .child(
-                        widgets::section(tr!("历史", "History"), palette)
-                            .child(widgets::card(surface, [history])),
+                        widgets::section(tr!("启动与历史", "Startup and history"), palette)
+                            .child(widgets::card(surface, [startup, history])),
                     )
                     .child(self.update_settings(cx))
             }
@@ -1116,17 +1115,25 @@ impl SettingsView {
             SettingsTab::Translation => column.child(self.translation_settings(cx)),
             SettingsTab::Hotkeys => column.child(self.hotkey_settings(cx)),
             SettingsTab::Save => column.child(self.save_settings.clone()),
-            SettingsTab::Toolbar => {
-                // 正文列：视口减侧栏与左右 px_8，最宽 760。
-                let width = (f32::from(window.viewport_size().width) - sidebar_width(window) - 64.)
-                    .min(760.);
-                column.child(self.toolbar_settings(width, window, cx))
-            }
+            SettingsTab::Toolbar => column.child(self.toolbar_settings(width, window, cx)),
         }
     }
 }
-/// 侧栏按当前语言实测最长页签与品牌名取宽，中文更窄、英文不截断；窄窗口再让给正文。
-/// 侧栏导航项：选中时左侧强调条、底色加深、图标用强调色。
+/// 主题和语言共用一列；窄窗口移到说明下方，保留三个等宽点击区域。
+fn appearance_row(
+    icon: Icon,
+    title: &'static str,
+    description: &'static str,
+    choices: gpui::Div,
+    stacked: bool,
+    palette: crate::capture_toolbar::Palette,
+) -> AnyElement {
+    widgets::general_row(icon, title, Some(description.into()), palette)
+        .when(stacked, |row| row.flex_col().items_start().gap_3())
+        .child(choices.flex_shrink_0().w(px(336.)).max_w_full())
+        .into_any_element()
+}
+
 fn nav_item(
     id: &'static str,
     icon: Icon,
@@ -1139,33 +1146,25 @@ fn nav_item(
         .id(id)
         .relative()
         .flex_shrink_0()
-        .h(px(38.))
+        .h(px(40.))
         .pl_3()
-        .pr_2()
+        .pr_3()
         .flex()
         .items_center()
         .gap_3()
-        .rounded_md()
+        .rounded_lg()
         .cursor_pointer()
         .text_size(px(14.))
         .text_color(rgb(palette.foreground))
         .when(selected, |item| {
             item.bg(rgb(surface.nav_selected))
+                .text_color(rgb(palette.accent))
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .when(!selected, |item| {
             item.hover(move |style| style.bg(rgb(surface.nav_hover)))
         })
-        .child(
-            div()
-                .absolute()
-                .left(px(0.))
-                .top(px(11.))
-                .w(px(3.))
-                .h(px(16.))
-                .rounded_full()
-                .when(selected, |pill| pill.bg(rgb(palette.accent))),
-        )
+        .active(|style| style.opacity(0.8))
         .child(
             crate::toolbar_icons::action(
                 icon,
@@ -1175,23 +1174,36 @@ fn nav_item(
                     palette.muted
                 },
             )
-            .size(px(18.)),
+            .size(px(19.)),
         )
-        .child(title)
+        .child(div().flex_1().min_w(px(0.)).text_ellipsis().child(title))
 }
+/// 给长译名和品牌留出下限，宽窗利用额外空间拉开侧栏与正文。
 fn sidebar_width(window: &Window) -> f32 {
-    // 页签：外边距 8×2、左内边距 12、图标 18、间距 12、文字右侧留白 14。
+    // 页签：内外边距各 12×2、图标 19、间距 12、侧栏分隔线 1。
     let tabs = SettingsTab::ALL
         .iter()
         .map(|tab| tab.title())
         .chain(MainPage::CONTENT.iter().map(|page| page.title()))
         .chain([tr!("帮助", "Help")])
-        .map(|title| widgets::text_width(window, title, 14., FontWeight::SEMIBOLD) + 72.)
+        .map(|title| widgets::text_width(window, title, 14., FontWeight::SEMIBOLD) + 80.)
         .fold(0., f32::max);
-    // 标题栏品牌：左右 20、图标 18、间距 8。
-    let brand = widgets::text_width(window, crate::brand::NAME, 16., FontWeight::SEMIBOLD) + 66.;
-    let limit = (f32::from(window.viewport_size().width) * 0.3).max(120.);
-    tabs.max(brand).clamp(120., 220.).min(limit)
+    let brand = widgets::text_width(window, crate::brand::NAME, 18., FontWeight::SEMIBOLD) + 81.;
+    let viewport = f32::from(window.viewport_size().width);
+    tabs.max(brand)
+        .max((viewport * 0.18).round().min(208.))
+        .min((viewport * 0.3).max(120.))
+}
+
+/// 页眉与表单共用左右留白和可用宽度。图库、贴图页自行计算网格和布局图。
+fn page_inset(page: MainPage, available: f32) -> f32 {
+    let max_width = match page {
+        MainPage::Settings => 840.,
+        MainPage::Help => 960.,
+        MainPage::History | MainPage::Pins => return 32.,
+    };
+    let padding = (available * 0.04).round().clamp(16., 40.);
+    padding.max(((available - max_width) / 2.).floor())
 }
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1203,7 +1215,7 @@ impl Render for SettingsView {
         self.reconcile_media_popup(window, cx);
         self.reconcile_tool_popup(window, cx);
         self.ui_positions.borrow_mut().clear();
-        let palette = crate::theme::palette(cx);
+        let palette = widgets::palette(cx);
         let surface: Surface = widgets::surface(cx);
         if self.update.handing_off() {
             return div()
@@ -1218,9 +1230,13 @@ impl Render for SettingsView {
                     "Updating and restarting…"
                 ));
         }
+        let sidebar_width = sidebar_width(window);
+        let available = f32::from(window.viewport_size().width) - sidebar_width;
+        let inset = page_inset(self.page, available);
+        let width = available - 2. * inset;
         let body_content = match self.page {
-            MainPage::Settings => self.tab_content(window, cx),
-            MainPage::Help => self.help_content(window, cx),
+            MainPage::Settings => self.tab_content(width, window, cx),
+            MainPage::Help => self.help_content(width, cx),
             MainPage::Pins | MainPage::History => div(),
         };
         let scroll_key = match self.page {
@@ -1241,7 +1257,7 @@ impl Render for SettingsView {
                     self.page == MainPage::Settings && self.tab == SettingsTab::General,
                     |body| body.track_scroll(&self.general_scroll),
                 )
-                .px_8()
+                .px(px(inset))
                 .pt_1()
                 .pb_8()
                 .flex()
@@ -1276,7 +1292,7 @@ impl Render for SettingsView {
             (None, Some(_)) => 32.,
             (Some(_), Some(_)) => header_action_width + 12. + 32.,
         };
-        let sidebar_width = sidebar_width(window);
+        let header_right = inset.max(titlebar::CAPTION_WIDTH + 16.);
         let band = titlebar::resize_band(window);
         // 表单 IME/快捷键录制守卫挂在正文上；标题行的拖动与窗口按钮走原生
         // 非客户区命中，不产生客户区按下，因此始终可用。
@@ -1322,16 +1338,16 @@ impl Render for SettingsView {
                     .h_full()
                     .flex()
                     .flex_col()
-                    // 页眉即标题行：页标题与侧栏品牌、窗口按钮同一中线。
+                    // 页标题和品牌对齐，右侧操作避开原生窗口按钮。
                     .child(
                         div()
                             .relative()
                             .flex_shrink_0()
                             .child(
                                 div()
-                                    .pl_8()
-                                    .pr(px(titlebar::CAPTION_WIDTH + 16.))
-                                    .pt(px((titlebar::HEIGHT - 32.) / 2.))
+                                    .pl(px(inset))
+                                    .pr(px(header_right))
+                                    .pt(px((titlebar::BRAND_HEIGHT - 32.) / 2.))
                                     .pb_4()
                                     .flex()
                                     .flex_col()
@@ -1363,7 +1379,7 @@ impl Render for SettingsView {
                             )
                             .child(titlebar::drag_layer(
                                 if header_action_width > 0. {
-                                    titlebar::CAPTION_WIDTH + 16. + header_action_width + 8.
+                                    header_right + header_action_width + 8.
                                 } else {
                                     titlebar::CAPTION_WIDTH
                                 },

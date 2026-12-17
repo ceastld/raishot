@@ -1,14 +1,18 @@
 //! 设置界面的卡片、设置行、开关、分段、按钮与键帽外观；状态和事件由各设置页挂接。
-use crate::capture_toolbar::Palette;
+use crate::{
+    capture_toolbar::Palette,
+    theme::ThemeMode,
+    toolbar_icons::{self, Icon},
+};
 use gpui::{
-    div, prelude::*, px, rgb, rgba, AnyElement, App, Div, ElementId, FontWeight, SharedString,
-    Stateful,
+    div, prelude::*, px, rgb, AnyElement, App, Div, ElementId, FontWeight, SharedString, Stateful,
 };
 
 /// 设置窗口专用的层次底色；只影响辅助界面，不参与截图像素。
 #[derive(Clone, Copy)]
 pub(crate) struct Surface {
     pub page: u32,
+    pub sidebar: u32,
     pub card: u32,
     pub raised: u32,
     pub line: u32,
@@ -19,26 +23,42 @@ pub(crate) struct Surface {
 }
 
 pub(crate) fn surface(cx: &App) -> Surface {
-    if crate::theme::is_light(cx) {
+    surface_for(crate::theme::is_light(cx))
+}
+
+/// 主窗口的次要文字也会出现在侧栏、分段底色与整行悬停底色上。
+pub(crate) fn palette(cx: &App) -> Palette {
+    let light = crate::theme::is_light(cx);
+    Palette {
+        foreground: if light { 0x273340 } else { 0xe8edf3 },
+        muted: if light { 0x576575 } else { 0xa2aebe },
+        ..Palette::new(light)
+    }
+}
+
+fn surface_for(light: bool) -> Surface {
+    if light {
         Surface {
-            page: 0xf3f6f9,
+            page: 0xf7f8fa,
+            sidebar: 0xeff2f5,
             card: 0xffffff,
             raised: 0xffffff,
-            line: 0xe3e8ed,
-            track: 0xeef2f5,
-            nav_hover: 0xe9eef2,
-            nav_selected: 0xe1e8ee,
+            line: 0xdfe4e9,
+            track: 0xeff2f5,
+            nav_hover: 0xe5e9ee,
+            nav_selected: 0xd4ede4,
             on_accent: 0xffffff,
         }
     } else {
         Surface {
-            page: 0x171b21,
-            card: 0x20262e,
-            raised: 0x37404b,
-            line: 0x2f3741,
-            track: 0x191d23,
-            nav_hover: 0x1f252c,
-            nav_selected: 0x27303a,
+            page: 0x16191e,
+            sidebar: 0x111418,
+            card: 0x20242b,
+            raised: 0x333a44,
+            line: 0x30363f,
+            track: 0x161a20,
+            nav_hover: 0x232830,
+            nav_selected: 0x17372f,
             on_accent: 0x0d1f18,
         }
     }
@@ -75,8 +95,8 @@ pub(crate) fn text_width(
 pub(crate) fn section(title: impl Into<SharedString>, palette: Palette) -> Div {
     div().flex().flex_col().flex_shrink_0().gap_2().child(
         div()
-            .px_1()
-            .text_size(px(13.))
+            .text_size(px(15.))
+            .line_height(px(24.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(palette.foreground))
             .child(title.into()),
@@ -90,7 +110,7 @@ pub(crate) fn card(surface: Surface, rows: impl IntoIterator<Item = AnyElement>)
         .flex_col()
         .flex_shrink_0()
         .p_1()
-        .rounded_lg()
+        .rounded(px(12.))
         .border_1()
         .border_color(rgb(surface.line))
         .bg(rgb(surface.card));
@@ -109,17 +129,41 @@ pub(crate) fn row(
     description: Option<SharedString>,
     palette: Palette,
 ) -> Div {
+    row_layout().child(row_text(title.into(), description, palette))
+}
+
+/// 常规页的图标和文字始终成组，窄窗可将整组选项移到下一行。
+pub(crate) fn general_row(
+    icon: Icon,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    palette: Palette,
+) -> Div {
+    row_layout().px_4().py(px(14.)).min_h(px(72.)).child(
+        div()
+            .min_w(px(0.))
+            .flex_grow()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(toolbar_icons::action(icon, palette.muted).size(px(20.)))
+            .child(row_text(title.into(), description, palette)),
+    )
+}
+
+fn row_text(title: SharedString, description: Option<SharedString>, palette: Palette) -> Div {
     let mut text = div()
         .flex_1()
         .min_w(px(0.))
         .flex()
         .flex_col()
-        .gap(px(2.))
+        .gap(px(4.))
         .child(
             div()
                 .text_size(px(14.))
+                .line_height(px(21.))
                 .text_color(rgb(palette.foreground))
-                .child(title.into()),
+                .child(title),
         );
     if let Some(description) = description {
         text = text.child(
@@ -130,6 +174,10 @@ pub(crate) fn row(
                 .child(description),
         );
     }
+    text
+}
+
+fn row_layout() -> Div {
     div()
         .relative()
         .flex()
@@ -137,9 +185,8 @@ pub(crate) fn row(
         .gap_4()
         .min_h(px(56.))
         .px_3()
-        .py_2()
-        .rounded_md()
-        .child(text)
+        .py(px(10.))
+        .rounded_lg()
 }
 
 /// 纵向排列的表单块：小标题在上，输入或选项在下。
@@ -161,36 +208,30 @@ pub(crate) fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
-/// 40×20 开关；只负责绘制，切换由所在行处理。
+/// 两种状态保持相同的滑块大小；切换由整行处理。
 pub(crate) fn switch(checked: bool, palette: Palette, surface: Surface) -> Div {
     div()
         .relative()
         .w(px(40.))
-        .h(px(20.))
+        .h(px(22.))
         .flex_shrink_0()
         .rounded_full()
-        .border_1()
-        .border_color(rgb(if checked {
+        .bg(rgb(if checked {
             palette.accent
         } else {
             palette.muted
         }))
-        .bg(if checked {
-            rgb(palette.accent)
-        } else {
-            rgba(0)
-        })
         .child(
             div()
                 .absolute()
-                .top(px(if checked { 3. } else { 4. }))
-                .left(px(if checked { 23. } else { 4. }))
-                .size(px(if checked { 12. } else { 10. }))
+                .top(px(3.))
+                .left(px(if checked { 21. } else { 3. }))
+                .size(px(16.))
                 .rounded_full()
                 .bg(rgb(if checked {
                     surface.on_accent
                 } else {
-                    palette.muted
+                    surface.page
                 })),
         )
 }
@@ -207,6 +248,127 @@ pub(crate) fn segmented(surface: Surface) -> Div {
         .border_1()
         .border_color(rgb(surface.line))
         .bg(rgb(surface.track))
+}
+
+/// 用主窗口的实际配色绘制缩略图。系统模式同时展示浅色侧栏与深色正文。
+fn theme_preview(mode: ThemeMode) -> Div {
+    let sidebar = surface_for(mode != ThemeMode::Dark);
+    let body = surface_for(mode == ThemeMode::Light);
+    let nav_palette = Palette::new(mode != ThemeMode::Dark);
+    let body_palette = Palette::new(mode == ThemeMode::Light);
+    let bar = |width, color| {
+        div()
+            .w(gpui::relative(width))
+            .h(px(4.))
+            .rounded_full()
+            .bg(rgb(color))
+    };
+    div()
+        .size_full()
+        .rounded(px(5.))
+        .overflow_hidden()
+        .flex()
+        .child(
+            div()
+                .w(gpui::relative(0.34))
+                .rounded_l(px(5.))
+                .bg(rgb(sidebar.sidebar))
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(div().flex().gap(px(2.)).mb_1().children(
+                    (0..3).map(|_| div().size(px(3.)).rounded_full().bg(rgb(nav_palette.muted))),
+                ))
+                .child(bar(1., nav_palette.accent))
+                .child(bar(0.8, sidebar.line))
+                .child(bar(0.6, sidebar.line)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .rounded_r(px(5.))
+                .bg(rgb(body.page))
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(bar(0.5, body_palette.muted))
+                .children([body_palette.accent, body.line].map(|color| {
+                    div()
+                        .h(px(12.))
+                        .rounded(px(3.))
+                        .bg(rgb(body.card))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(bar(0.45, body.line))
+                        .child(bar(0.25, color))
+                })),
+        )
+}
+
+pub(crate) fn theme_choice(
+    id: &'static str,
+    mode: ThemeMode,
+    selected: bool,
+    palette: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .min_w(px(0.))
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .text_color(rgb(if selected {
+            palette.accent
+        } else {
+            palette.foreground
+        }))
+        .when(selected, |choice| choice.font_weight(FontWeight::SEMIBOLD))
+        .when(!selected, |choice| {
+            choice.hover(move |s| s.text_color(rgb(palette.accent)))
+        })
+        .active(|s| s.opacity(0.8))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(64.))
+                .rounded(px(9.))
+                .border_2()
+                .border_color(rgb(if selected {
+                    palette.accent
+                } else {
+                    palette.border
+                }))
+                .p(px(2.))
+                .child(theme_preview(mode))
+                .when(selected, |frame| {
+                    frame.child(
+                        div()
+                            .absolute()
+                            .right(px(5.))
+                            .bottom(px(5.))
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(rgb(palette.accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                toolbar_icons::action(Icon::Check, palette.on_accent).size(px(14.)),
+                            ),
+                    )
+                }),
+        )
+        .child(mode.label())
 }
 
 pub(crate) fn segment(
@@ -236,10 +398,13 @@ pub(crate) fn segment(
                 .shadow_sm()
         })
         .when(!active, |segment| {
-            segment
-                .text_color(rgb(palette.muted))
-                .hover(move |style| style.text_color(rgb(palette.foreground)))
+            segment.text_color(rgb(palette.muted)).hover(move |style| {
+                style
+                    .bg(rgb(surface.nav_hover))
+                    .text_color(rgb(palette.foreground))
+            })
         })
+        .active(|style| style.opacity(0.8))
         .child(label.into())
 }
 
@@ -280,11 +445,16 @@ pub(crate) fn button(
         })
         .when(!primary, |button| {
             button
-                .border_color(rgb(surface.line))
+                .border_color(rgb(palette.border))
                 .bg(rgb(surface.raised))
                 .text_color(rgb(palette.foreground))
-                .hover(move |style| style.bg(rgb(palette.hover)))
+                .hover(move |style| {
+                    style
+                        .border_color(rgb(palette.muted))
+                        .bg(rgb(palette.hover))
+                })
         })
+        .active(|style| style.opacity(0.8))
         .child(label.into())
 }
 
@@ -483,6 +653,13 @@ impl gpui::Render for Hint {
     }
 }
 
+pub(crate) fn hint(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut gpui::Window, &mut App) -> gpui::AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Hint(text.clone())).into()
+}
+
 /// 带悬停说明的“?”小圆标，用来收起次要的长说明。
 pub(crate) fn help_badge(
     id: impl Into<ElementId>,
@@ -505,5 +682,5 @@ pub(crate) fn help_badge(
         .text_color(rgb(palette.muted))
         .hover(move |style| style.text_color(rgb(palette.foreground)))
         .child("?")
-        .tooltip(move |_, cx| cx.new(|_| Hint(text.into())).into())
+        .tooltip(hint(text))
 }

@@ -1,13 +1,14 @@
 //! 设置窗口内容延伸进标题栏：侧栏顶部放品牌，页眉与窗口按钮同行；
 //! 命中区域交给 GPUI 的 Windows 原生非客户区处理。
-use crate::{settings_widgets, toolbar_icons::Icon};
+use crate::settings_widgets;
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, AnyElement, App, AppContext, Context, FontWeight,
     PathBuilder, Render, Window, WindowControlArea,
 };
 
-/// 标题行高度：品牌、页标题与窗口按钮的中线对齐在 HEIGHT / 2。
+/// 保持原生窗口按钮的命中区域独立于页眉内容高度。
 pub(super) const HEIGHT: f32 = 48.;
+pub(super) const BRAND_HEIGHT: f32 = 68.;
 const BUTTON_WIDTH: f32 = 46.;
 pub(super) const CAPTION_WIDTH: f32 = BUTTON_WIDTH * 3.;
 
@@ -141,24 +142,30 @@ pub(super) fn drag_layer(right: f32, band: f32) -> AnyElement {
 }
 
 /// 侧栏顶部的品牌行，与右侧标题行同高，整体可拖动窗口。
-pub(super) fn brand(band: f32, cx: &App) -> AnyElement {
-    let palette = crate::theme::palette(cx);
+pub(super) fn brand(band: f32) -> AnyElement {
     div()
         .relative()
-        .h(px(HEIGHT))
+        .h(px(BRAND_HEIGHT))
         .w_full()
         .flex_shrink_0()
         .px_5()
         .flex()
         .items_center()
         .gap_2()
-        .child(crate::toolbar_icons::action(Icon::Capture, palette.accent).size(px(18.)))
+        // 显式指定内嵌资源，避免文件名被当成 URI。
+        .child(
+            gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(
+                "app.svg".into(),
+            )))
+            .size(px(32.))
+            .flex_shrink_0(),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.))
                 .text_ellipsis()
-                .text_size(px(16.))
+                .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(crate::brand::NAME),
         )

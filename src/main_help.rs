@@ -1,42 +1,28 @@
 //! 帮助页：每节一张卡片，左列键帽、右列动作；宽窗口分两列，绘制工具字母按网格排。
-use super::{sidebar_width, widgets, SettingsView, Surface};
+use super::{widgets, SettingsView, Surface};
 use crate::{
     capture_toolbar::Palette,
     preferences::Preferences,
     tray::shortcut_help::{help_sections, HelpGroup, HelpRow},
 };
-use gpui::{div, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight, Window};
+use gpui::{div, prelude::*, px, relative, rgb, AnyElement, Context, Div, FontWeight};
 
-/// 帮助正文最宽；比设置页宽，好让两列条目各自有足够的说明宽度。
-const MAX_WIDTH: f32 = 960.;
 /// 低于此正文宽度时退回单列。
 const TWO_COLUMN_WIDTH: f32 = 700.;
 /// 键帽列宽，容纳 `Ctrl+Shift+S` 这类三段组合。
 const KEY_WIDTH: f32 = 168.;
 
 impl SettingsView {
-    pub(super) fn help_content(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let palette = crate::theme::palette(cx);
+    pub(super) fn help_content(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let preferences = Preferences::load();
         let sections = help_sections(
             &preferences.hotkey_label(),
             &preferences.hotkey_label_for(crate::hotkey::HotkeyTarget::ClipboardPin),
         );
-        // 正文左右各留 32（px_8）。
-        let available = f32::from(window.viewport_size().width) - sidebar_width(window) - 64.;
-        let columns = if available.min(MAX_WIDTH) >= TWO_COLUMN_WIDTH {
-            2
-        } else {
-            1
-        };
-        let mut page = div()
-            .w_full()
-            .max_w(px(MAX_WIDTH))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_6();
+        let columns = if width >= TWO_COLUMN_WIDTH { 2 } else { 1 };
+        let mut page = div().w_full().flex_shrink_0().flex().flex_col().gap_6();
         for section in sections {
             let groups = section
                 .groups

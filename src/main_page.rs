@@ -68,7 +68,7 @@ impl MainPage {
     }
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Pins => tr!("贴图", "Pins"),
+            Self::Pins => tr!("贴图管理", "Manage pins"),
             Self::History => tr!("图库", "Library"),
             Self::Settings => tr!("设置", "Settings"),
             Self::Help => tr!("帮助与快捷键", "Help & shortcuts"),
@@ -93,10 +93,10 @@ impl MainPage {
     }
     pub(crate) fn icon(self) -> Icon {
         match self {
-            Self::Pins => Icon::Pin,
-            Self::History => Icon::History,
+            Self::Pins => Icon::Layers,
+            Self::History => Icon::Images,
             Self::Settings => Icon::Settings,
-            Self::Help => Icon::Keyboard,
+            Self::Help => Icon::Help,
         }
     }
 }

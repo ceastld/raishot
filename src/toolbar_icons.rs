@@ -22,6 +22,7 @@ macro_rules! define_icons {
         impl AssetSource for IconAssets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
                 Ok(match path {
+                    "app.svg" => Some(Cow::Borrowed(include_bytes!("../assets/app.svg").as_slice())),
                     $(concat!("icons/", $name, ".svg") => Some(Cow::Borrowed(
                         include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice()
                     )),)+
@@ -29,7 +30,7 @@ macro_rules! define_icons {
                 })
             }
             fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-                Ok([$(concat!("icons/", $name, ".svg")),+]
+                Ok(["app.svg", $(concat!("icons/", $name, ".svg")),+]
                     .into_iter().filter(|name| name.starts_with(path)).map(Into::into).collect())
             }
         }
@@ -83,6 +84,9 @@ define_icons! {
     AxisVertical => "axis-vertical",
     AxisHorizontal => "axis-horizontal",
     Settings => "settings",
+    Help => "help",
+    Power => "power",
+    Globe => "globe",
     Capture => "capture",
     Speed => "speed",
     Pin => "pin",
