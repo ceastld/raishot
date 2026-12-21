@@ -1,8 +1,10 @@
-//! 主栏管理标注/输出，属性栏显示工具参数，截图选区外观位于侧栏。
+//! 主栏管理标注/输出，属性栏显示工具参数，截图选区外观位于尺寸条。
 use crate::{
     annotation::Tool,
     capture_view::{Action, CaptureView},
     geometry::Rect,
+    selection_finish::FinishPreset,
+    selection_finish_view::look_id,
     toolbar_groups::{self, Flyout, RecognizeMode, Slot, ToolGroup, GRIP_WIDTH, TOOL_WIDTH},
     toolbar_icons::{self, Icon},
     toolbar_layout::{
@@ -238,6 +240,7 @@ fn flyout_root_id(flyout: Flyout) -> &'static str {
     match flyout {
         Flyout::Tools(group) => group.id(),
         Flyout::Recognize => "group-recognize",
+        Flyout::SelectionStyle => "selection-style-menu",
     }
 }
 
@@ -635,7 +638,12 @@ impl CaptureView {
         })
         .detach();
     }
-    fn flyout_root_hover(&mut self, flyout: Flyout, hovered: bool, cx: &mut Context<Self>) {
+    pub(crate) fn flyout_root_hover(
+        &mut self,
+        flyout: Flyout,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
         let timer = if hovered {
             let allowed = self.flyout_hover_allowed();
             self.flyout.enter_root(flyout, allowed)
@@ -762,16 +770,11 @@ impl CaptureView {
     fn flyout_tile(
         &self,
         id: &'static str,
-        icon: gpui::Svg,
-        label: &'static str,
-        key: Option<&'static str>,
+        icon: impl IntoElement,
+        tip: SharedString,
         checked: bool,
-        action: Action,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         let p = Palette::new(self.light_theme);
-        let tip: SharedString =
-            key.map_or_else(|| label.into(), |key| format!("{label} · {key}").into());
         div()
             .relative()
             .id(id)
@@ -787,6 +790,20 @@ impl CaptureView {
             .tooltip(ui_kit::tip(tip))
             .child(icon)
             .child(self.probe(id))
+    }
+    fn flyout_action_tile(
+        &self,
+        id: &'static str,
+        icon: gpui::Svg,
+        label: &'static str,
+        key: Option<&'static str>,
+        checked: bool,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tip: SharedString =
+            key.map_or_else(|| label.into(), |key| format!("{label} · {key}").into());
+        self.flyout_tile(id, icon, tip, checked)
             .on_click(cx.listener(move |v, _, w, cx| {
                 v.flyout.close();
                 v.perform(action, w, cx);
@@ -796,9 +813,7 @@ impl CaptureView {
     fn flyout_panel(
         &self,
         flyout: Flyout,
-        layout: ToolbarLayout,
-        anchor: (f32, f32),
-        properties: bool,
+        place: impl FnOnce(usize) -> ToolbarFlyout,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = Palette::new(self.light_theme);
@@ -814,7 +829,7 @@ impl CaptureView {
                     } else {
                         p.foreground
                     };
-                    icons = icons.child(self.flyout_tile(
+                    icons = icons.child(self.flyout_action_tile(
                         mode.id(),
                         toolbar_icons::action(recognize_icon(mode), color),
                         mode.label().get(),
@@ -837,7 +852,7 @@ impl CaptureView {
                     } else {
                         p.foreground
                     };
-                    icons = icons.child(self.flyout_tile(
+                    icons = icons.child(self.flyout_action_tile(
                         flyout_option_id(tool),
                         toolbar_icons::icon(tool, color),
                         tool.label(),
@@ -849,14 +864,45 @@ impl CaptureView {
                 }
                 count
             }
+            Flyout::SelectionStyle => {
+                icons = icons
+                    .on_scroll_wheel(cx.listener(|v, event, _, cx| v.finish_look_wheel(event, cx)));
+                for look in FinishPreset::ALL {
+                    let current = look == self.finish_preset;
+                    icons = icons.child(
+                        self.flyout_tile(
+                            look_id(look, false),
+                            self.finish_thumb(look, false),
+                            look.label().into(),
+                            current,
+                        )
+                        .when(current, |d| d.border_1().border_color(rgb(p.accent)))
+                        .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
+                            v.hover_finish_look(look, *hovered, cx);
+                        }))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.flyout.close();
+                            v.finish_hover = None;
+                            v.select_finish_look(look, cx);
+                            cx.notify();
+                        })),
+                    );
+                }
+                FinishPreset::ALL.len()
+            }
         };
         let ToolbarFlyout {
             panel,
             above,
             tip_x,
-        } = layout.flyout(anchor, count, properties);
-        // 悬停范围跨过尖角和主栏内边距，移向图标时气泡保持展开。
-        let bridge = FLYOUT_TIP_HEIGHT + PRIMARY_PADDING_Y;
+        } = place(count);
+        // 悬停范围跨过尖角和栏内边距，移向图标时气泡保持展开。
+        let bridge = FLYOUT_TIP_HEIGHT
+            + if flyout == Flyout::SelectionStyle {
+                3.
+            } else {
+                PRIMARY_PADDING_Y
+            };
         let body_y = if above { 0. } else { bridge };
         let body = PanelRect {
             x: 0.,
@@ -1665,7 +1711,8 @@ impl CaptureView {
         // 长图剪辑：工具在左侧工具栏，属性卡停靠在右侧属性栏，弹层围绕属性卡展开。
         let docked = self.long_clip_property_dock(window);
         let layout = docked.unwrap_or_else(|| self.toolbar_layout(selected, window.scale_factor()));
-        let selection_bar = self.capture_selection_bar_layout(selected, window);
+        let selection = self.selection_bar_placement(selected, window, layout, tool);
+        let selection_bar = selection.as_ref().map(|(bar, _)| *bar);
         let selection_actions = selection_bar.map(|bar| bar.actions());
         let mut layer = div()
             .absolute()
@@ -1760,7 +1807,21 @@ impl CaptureView {
             }
         }
         if let Some((flyout, anchor)) = flyout {
-            layer = layer.child(self.flyout_panel(flyout, layout, anchor, has_properties, cx));
+            if flyout == Flyout::SelectionStyle {
+                if let Some((bar, avoid)) = selection {
+                    layer = layer.child(self.flyout_panel(
+                        flyout,
+                        |count| bar.style_flyout(anchor.0, count, &avoid),
+                        cx,
+                    ));
+                }
+            } else {
+                layer = layer.child(self.flyout_panel(
+                    flyout,
+                    |count| layout.flyout(anchor, count, has_properties),
+                    cx,
+                ));
+            }
         }
         layer
     }
@@ -1770,15 +1831,28 @@ impl CaptureView {
         selected: Rect,
         window: &Window,
     ) -> Option<crate::capture_selection_bar::SelectionBarLayout> {
-        if self.pin_mode || self.image_canvas.is_some() {
-            return None;
-        }
         let toolbar = self.toolbar_layout(selected, window.scale_factor());
-        let mut avoid = vec![toolbar.primary];
         let tool = self
             .editor
             .selected_annotation()
             .map_or(self.editor.tool, |a| a.tool);
+        self.selection_bar_placement(selected, window, toolbar, tool)
+            .map(|(bar, _)| bar)
+    }
+    fn selection_bar_placement(
+        &self,
+        selected: Rect,
+        window: &Window,
+        toolbar: ToolbarLayout,
+        tool: Tool,
+    ) -> Option<(
+        crate::capture_selection_bar::SelectionBarLayout,
+        Vec<PanelRect>,
+    )> {
+        if self.pin_mode || self.image_canvas.is_some() {
+            return None;
+        }
+        let mut avoid = vec![toolbar.primary];
         if tool.draws() || matches!(tool, Tool::Lasso | Tool::Eraser | Tool::SmartMosaic) {
             avoid.push(toolbar.properties);
         }
@@ -1791,12 +1865,13 @@ impl CaptureView {
             f64::from(viewport.zoom),
             (f64::from(viewport.offset.x), f64::from(viewport.offset.y)),
         );
-        Some(crate::capture_selection_bar::SelectionBarLayout::new(
+        let bar = crate::capture_selection_bar::SelectionBarLayout::new(
             self.ui_monitor(self.toolbar_monitor),
             &chrome,
             window.scale_factor(),
             &avoid,
             self.selection_bar_widths(selected, window),
-        ))
+        );
+        Some((bar, avoid))
     }
 }

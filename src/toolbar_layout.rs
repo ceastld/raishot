@@ -478,10 +478,33 @@ impl ToolbarLayout {
         count: usize,
         properties: bool,
     ) -> ToolbarFlyout {
-        let left = self.monitor.x + 12.;
-        let right = self.monitor.right() - 12.;
-        let top = self.monitor.y + 12.;
-        let bottom = self.monitor.bottom() - 12.;
+        // 主栏换行时先贴近按钮所在行，减少气泡与按钮之间隔着的控件。
+        let lower_row =
+            self.primary.height > 48. && anchor.1 > self.primary.y + self.primary.height / 2.;
+        ToolbarFlyout::place(
+            self.monitor,
+            self.primary,
+            anchor.0,
+            count,
+            !lower_row,
+            properties.then_some(self.properties).as_slice(),
+        )
+    }
+}
+
+impl ToolbarFlyout {
+    pub(crate) fn place(
+        monitor: PanelRect,
+        bar: PanelRect,
+        anchor_x: f32,
+        count: usize,
+        prefer_above: bool,
+        avoid: &[PanelRect],
+    ) -> Self {
+        let left = monitor.x + 12.;
+        let right = monitor.right() - 12.;
+        let top = monitor.y + 12.;
+        let bottom = monitor.bottom() - 12.;
         let insets = 2. * (FLYOUT_PADDING + 1.);
         let step = TOOL_WIDTH + FLYOUT_GAP;
         let count = count.max(1);
@@ -489,29 +512,28 @@ impl ToolbarLayout {
         let size = |items| items as f32 * step - FLYOUT_GAP + insets;
         let width = size(columns);
         let height = size(count.div_ceil(columns));
-        let x = (anchor.0 - width / 2.).clamp(left, (right - width).max(left));
-        let upper = (self.primary.y - FLYOUT_TIP_HEIGHT - height, true);
-        let lower = (self.primary.bottom() + FLYOUT_TIP_HEIGHT, false);
-        // 主栏换行时先贴近按钮所在行，减少气泡与按钮之间隔着的控件。
-        let candidates =
-            if self.primary.height > 48. && anchor.1 > self.primary.y + self.primary.height / 2. {
-                [lower, upper]
-            } else {
-                [upper, lower]
-            };
+        let x = (anchor_x - width / 2.).clamp(left, (right - width).max(left));
+        let upper = (bar.y - FLYOUT_TIP_HEIGHT - height, true);
+        let lower = (bar.bottom() + FLYOUT_TIP_HEIGHT, false);
+        let candidates = if prefer_above {
+            [upper, lower]
+        } else {
+            [lower, upper]
+        };
         let fits = |y| y >= top && y + height <= bottom;
         let clear = |y| {
-            !properties
-                || x + width <= self.properties.x
-                || x >= self.properties.right()
-                || y + height <= self.properties.y
-                || y >= self.properties.bottom()
+            avoid.iter().all(|rect| {
+                x + width <= rect.x
+                    || x >= rect.right()
+                    || y + height <= rect.y
+                    || y >= rect.bottom()
+            })
         };
         let (y, above) = candidates
             .into_iter()
             .find(|&(y, _)| fits(y) && clear(y))
             .or_else(|| candidates.into_iter().find(|&(y, _)| fits(y)))
-            .unwrap_or(if self.primary.y - top >= bottom - self.primary.bottom() {
+            .unwrap_or(if bar.y - top >= bottom - bar.bottom() {
                 upper
             } else {
                 lower
@@ -525,7 +547,7 @@ impl ToolbarLayout {
                 height,
             },
             above,
-            tip_x: (anchor.0 - x).clamp(tip_inset, width - tip_inset),
+            tip_x: (anchor_x - x).clamp(tip_inset, width - tip_inset),
         }
     }
 }

@@ -1,8 +1,7 @@
 //! 选区左上角的尺寸/样式条；只渲染和发送宿主动作，不写入文档或输出像素。
 //!
-//! 布局：`W × H ⌄` │ `[原样][圆角][卡片][描边][窗口] 调整` │ 刷新 ⋯。样式缩略图单击即换、
-//! 悬停只在选区上预览、滚轮逐个切换；“调整”只打开当前样式的参数。空间紧张时样式收成
-//! 一个“当前样式 ⌄”按钮，单击打开画廊。坐标与导出尺寸只放在悬停提示和面板里。
+//! 布局：`W × H ⌄` │ `当前样式 ⌄ 调整` │ 刷新 ⋯。悬停或单击样式按钮展开横向气泡，
+//! 悬停缩略图预览、单击应用、滚轮逐个切换；“调整”只打开当前样式的参数。
 #[path = "capture_selection_bar_layout.rs"]
 mod layout;
 pub(crate) use layout::{SelectionBarDisplay, SelectionBarLayout, SelectionBarWidths};
@@ -12,7 +11,8 @@ use crate::{
     capture_view::{Action, CaptureView},
     geometry::Rect,
     selection_finish::FinishPreset,
-    selection_finish_view::{look_id, FinishSection},
+    selection_finish_view::FinishSection,
+    toolbar_groups::Flyout,
     toolbar_icons::{self, Icon},
     toolbar_layout::ToolbarPanel,
 };
@@ -24,9 +24,8 @@ const GAP: f32 = 2.;
 const SEPARATOR: f32 = 1. + 6.;
 const ICON: f32 = 16.;
 const SMALL_ICON: f32 = 12.;
-/// 样式缩略图底槽宽 24，按钮左右各留 3。
 const THUMB: f32 = 24.;
-const LOOK: f32 = THUMB + 6.;
+const STYLE_GAP: f32 = 5.;
 
 struct SelectionBarHint(SharedString);
 impl gpui::Render for SelectionBarHint {
@@ -96,8 +95,7 @@ impl CaptureView {
         window: &Window,
     ) -> SelectionBarWidths {
         let labels = self.selection_bar_labels(selected);
-        // 面板左右 padding 3 + 边框 1；样式按钮 padding 12，子项（空标签、缩略图、
-        // 样式名、箭头）之间 gap 5。另留 6px 余量，宁可略宽也不能挤压内容。
+        // 面板两侧各有内边距 3 和边框 1。样式按钮占满剩余宽度，留 6px 文字余量。
         let frame = 2. * (3. + 1.) + 6.;
         let size = self.selection_size_chip_width(&labels, window);
         let refresh = if self.selection_bar_refresh() {
@@ -105,18 +103,17 @@ impl CaptureView {
         } else {
             0.
         };
-        let fixed = frame + size + 2. * SEPARATOR + BUTTON + 4. * GAP + refresh;
-        // 收起按钮按最长的样式名取宽，换样式时条不跟着伸缩。
+        let fixed = frame + size + 2. * SEPARATOR + 2. * BUTTON + 5. * GAP + refresh;
+        // 按最长的样式名取宽，切换时按钮和右侧入口都不移动。
         let name = FinishPreset::ALL
             .into_iter()
             .map(|look| text_width(window, look.label()))
             .fold(0., f32::max);
-        let compact = fixed + 12. + THUMB + name + SMALL_ICON + 3. * 5.;
-        let looks = FinishPreset::ALL.len() as f32;
-        let details = fixed + looks * LOOK + looks * GAP + BUTTON;
+        let compact = fixed + 10. + THUMB;
+        let dimensions = compact + STYLE_GAP + SMALL_ICON;
         SelectionBarWidths {
-            details,
-            dimensions: details,
+            details: dimensions + STYLE_GAP + name,
+            dimensions,
             compact,
         }
     }
@@ -130,26 +127,6 @@ impl CaptureView {
         let labels = self.selection_bar_labels(selected);
         // 边框 1 + padding 3，尺寸胶囊，分隔线两侧各一个 gap。
         4. + self.selection_size_chip_width(&labels, window) + 2. * GAP + SEPARATOR
-    }
-
-    /// 打开外观面板的某种内容；同一种已打开时关闭，另一种已打开时直接切换。
-    fn toggle_finish_section(
-        &mut self,
-        section: FinishSection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.toolbar_panel == ToolbarPanel::Finish {
-            if self.finish_section == section {
-                self.perform(Action::Panel(ToolbarPanel::None), window, cx);
-            } else {
-                self.finish_section = section;
-                cx.notify();
-            }
-        } else {
-            self.perform(Action::Panel(ToolbarPanel::Finish), window, cx);
-            self.finish_section = section;
-        }
     }
 
     /// 截图时条右侧带刷新；图片编辑和贴图没有可刷新的冻结桌面。
@@ -205,85 +182,76 @@ impl CaptureView {
             trf!(" · 导出 {}", " · exports {}", labels.output)
         };
         let available = self.finish_form_available();
-        let panel_open = self.toolbar_panel == ToolbarPanel::Finish;
-        let style = if layout.display == SelectionBarDisplay::Compact {
-            // 空间紧张只留当前样式一个按钮：单击打开画廊，滚轮仍逐个切换。
-            let open = panel_open && self.finish_section == FinishSection::Gallery;
-            div().child(
-                self.chip_enabled("selection-style-menu", "", open, available)
-                    .px(px(6.))
-                    .gap(px(5.))
+        let open = self.flyout.open() == Some(Flyout::SelectionStyle);
+        let trigger = self
+            .chip_enabled("selection-style-menu", "", open, available)
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(STYLE_GAP))
                     .child(self.finish_thumb(current, false))
-                    .child(current.label())
-                    .child(toolbar_icons::action(Icon::Chevron, p.muted).size(px(SMALL_ICON)))
-                    .tooltip(hint(trf!(
-                        "外观：{}{} · 单击选择样式，滚轮切换",
-                        "Style: {}{} · click to choose, wheel to switch",
+                    .when(layout.display == SelectionBarDisplay::Details, |d| {
+                        d.child(current.label())
+                    })
+                    .when(layout.display != SelectionBarDisplay::Compact, |d| {
+                        d.child(toolbar_icons::action(Icon::Chevron, p.muted).size(px(SMALL_ICON)))
+                    }),
+            )
+            .when(available, |d| {
+                d.when(!open, |d| {
+                    d.tooltip(hint(trf!(
+                        "外观：{}{} · 悬停或单击选择，滚轮切换",
+                        "Style: {}{} · hover or click to choose, wheel to switch",
                         current.label(),
                         export
                     )))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.toggle_finish_section(FinishSection::Gallery, window, cx);
-                    })),
-            )
-        } else {
-            // 五个样式缩略图：单击即换，悬停在选区上预览；右侧“调整”只调当前样式。
-            let mut group = div().flex().items_center().gap(px(GAP));
-            for look in FinishPreset::ALL {
-                let on = look == current;
-                let id = look_id(look, false);
-                let tip = if on {
-                    trf!("{}（当前）{}", "{} (current){}", look.label(), export)
-                } else {
-                    trf!(
-                        "{} · 单击应用，悬停预览",
-                        "{} · click to apply, hover to preview",
-                        look.label()
-                    )
-                };
-                group = group.child(
-                    div()
-                        .id(id)
-                        .relative()
-                        .flex_shrink_0()
-                        .w(px(LOOK))
-                        .h(px(BUTTON))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .when(on, |d| {
-                            d.bg(rgb(p.selected)).border_1().border_color(rgb(p.accent))
-                        })
-                        .when(!available, |d| d.opacity(0.4))
-                        .when(available && !on, |d| {
-                            d.cursor_pointer().hover(move |s| s.bg(rgb(p.hover)))
-                        })
-                        .child(self.finish_thumb(look, false))
-                        .tooltip(hint(tip))
-                        .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
-                            view.hover_finish_look(look, *hovered, cx);
-                        }))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.select_finish_look(look, cx);
-                        }))
-                        .child(self.probe(id)),
-                );
-            }
-            let open = panel_open && self.finish_section == FinishSection::Tune;
-            group.child(
-                self.chip_enabled("selection-style-tune", "", open, available)
-                    .w(px(BUTTON))
-                    .child(toolbar_icons::action(Icon::Sliders, p.foreground).size(px(ICON)))
-                    .tooltip(hint(trf!("调整“{}”", "Adjust {}", current.label())))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.toggle_finish_section(FinishSection::Tune, window, cx);
-                    })),
-            )
-        }
-        .id("selection-style-group")
-        // 样式组上滚轮逐个切换样式，也不能落到画布缩放。
-        .on_scroll_wheel(cx.listener(|view, event, _, cx| view.finish_look_wheel(event, cx)));
+                })
+                .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                    view.flyout_root_hover(Flyout::SelectionStyle, *hovered, cx);
+                }))
+                .on_click(cx.listener(|view, _, window, cx| {
+                    if view.toolbar_panel != ToolbarPanel::None {
+                        view.perform(Action::Panel(ToolbarPanel::None), window, cx);
+                    }
+                    if view.toolbar_panel == ToolbarPanel::None && view.finish_form_available() {
+                        view.flyout.show(Flyout::SelectionStyle);
+                        cx.notify();
+                    }
+                }))
+            });
+        let tuning = self.toolbar_panel == ToolbarPanel::Finish
+            && self.finish_section == FinishSection::Tune;
+        let tune = self
+            .chip_enabled("selection-style-tune", "", tuning, available)
+            .w(px(BUTTON))
+            .child(toolbar_icons::action(Icon::Sliders, p.foreground).size(px(ICON)))
+            .tooltip(hint(trf!("调整“{}”", "Adjust {}", current.label())))
+            .when(available, |d| {
+                d.on_click(cx.listener(|view, _, window, cx| {
+                    if view.toolbar_panel != ToolbarPanel::Finish
+                        || view.finish_section == FinishSection::Tune
+                    {
+                        view.perform(Action::Panel(ToolbarPanel::Finish), window, cx);
+                    }
+                    if view.toolbar_panel == ToolbarPanel::Finish {
+                        view.finish_section = FinishSection::Tune;
+                        cx.notify();
+                    }
+                }))
+            });
+        let style = div()
+            .id("selection-style-group")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(GAP))
+            .child(trigger)
+            .child(tune)
+            .on_scroll_wheel(cx.listener(|view, event, _, cx| view.finish_look_wheel(event, cx)));
         self.panel("selection-bar", layout.panel)
             .px(px(3.))
             .flex()

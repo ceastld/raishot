@@ -38,7 +38,7 @@ const FINISH_TILE_HEIGHT: f32 = 64.;
 const FINISH_SUBHEAD_HEIGHT: f32 = 20.;
 const FINISH_RAW_HINT_HEIGHT: f32 = 40.;
 
-/// 样式按钮的探针 id：`gallery` 为面板画廊里的大缩略图，否则为选区条上的缩略图。
+/// 样式按钮的探针 id：`gallery` 为画廊里的大缩略图，否则为气泡中的缩略图。
 pub(crate) fn look_id(look: FinishPreset, gallery: bool) -> &'static str {
     match (look, gallery) {
         (FinishPreset::Raw, false) => "selection-look-raw",
@@ -66,7 +66,7 @@ pub(crate) struct FinishRadiusDrag {
 }
 
 /// 外观面板的内容：样式画廊 + 当前样式的调整项，或只有调整项。
-/// 选区条“调整”按钮打开后者；收起成单按钮、更多菜单与属性栏入口打开前者。
+/// 选区条“调整”按钮打开后者，更多菜单与属性栏入口打开前者。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FinishSection {
     #[default]

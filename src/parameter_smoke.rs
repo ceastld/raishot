@@ -592,19 +592,9 @@ async fn verify_finish_parameters_capture(
     frame(cx).await;
     frame(cx).await;
     // 原样没有参数：先在选区条换上“圆角”，“调整”只改这个样式。
-    // 条收起成单按钮时，画廊面板里同时带样式与当前样式的调整项。
-    let inline = v
-        .update(cx, |v, _| {
-            v.ui_positions.borrow().contains_key("selection-look-round")
-        })
-        .map_err(|e| e.to_string())?;
-    if inline {
-        click(v, input, "selection-look-round", cx).await?;
-        click(v, input, "selection-style-tune", cx).await?;
-    } else {
-        click(v, input, "selection-style-menu", cx).await?;
-        click(v, input, "finish-look-round", cx).await?;
-    }
+    click(v, input, "selection-style-menu", cx).await?;
+    click(v, input, "selection-look-round", cx).await?;
+    click(v, input, "selection-style-tune", cx).await?;
     panel_is(v, ToolbarPanel::Finish, cx).await?;
     if finish_state(v, cx).await?.style != FinishPreset::Round.defaults() {
         return Err("选区条“圆角”未换上它的出厂外观".into());
@@ -724,9 +714,18 @@ async fn verify_capture(
 ) -> Result<()> {
     gpui_smoke::isolate_input(HWND(input.handle as *mut _))?;
     visible(input);
+    let selection_effect =
+        std::env::var("RUSTSHOT_PARAMETER_CAPTURE_CASE").as_deref() == Ok("selection_effect");
     let area = v
         .update(cx, |v, cx| {
-            let area = crate::spotlight_smoke::install(v);
+            let area = if selection_effect {
+                crate::spotlight_smoke::install_with_background(
+                    v,
+                    crate::selection_effect_smoke::background(v),
+                )
+            } else {
+                crate::spotlight_smoke::install(v)
+            };
             cx.notify();
             area
         })
@@ -737,7 +736,7 @@ async fn verify_capture(
     if std::env::var("RUSTSHOT_PARAMETER_CAPTURE_CASE").as_deref() == Ok("finish_text") {
         return verify_finish_text_capture(&v, input, window, area, cx).await;
     }
-    if std::env::var("RUSTSHOT_PARAMETER_CAPTURE_CASE").as_deref() == Ok("selection_effect") {
+    if selection_effect {
         return crate::selection_effect_smoke::verify_capture(&v, input, window, area, cx).await;
     }
     if std::env::var("RUSTSHOT_PARAMETER_CAPTURE_CASE").as_deref() == Ok("radius_bulk") {

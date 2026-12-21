@@ -3,7 +3,6 @@ use crate::{
     annotation::Tool,
     canvas_source::CanvasSource,
     capture::Image,
-    capture_selection_bar::SelectionBarDisplay,
     capture_view::{Action, CaptureView},
     fast_capture::{FrozenDesktop, FrozenScreen},
     geometry::{Rect, ScreenRect},
@@ -13,8 +12,6 @@ use crate::{
     pin_toolbar::PinToolbar,
     pin_view::PinView,
     preferences::Preferences,
-    selection_finish::FinishPreset,
-    selection_finish_view::look_id,
     settings_view::{SettingsTab, SettingsView},
     toolbar_config::{ToolbarConfig, DEFAULT_TOOLS},
     toolbar_layout::{PanelRect, ToolbarPanel},
@@ -39,7 +36,7 @@ use windows::Win32::{
 const FOLDER: &str = "target/qa/customization";
 const TIMEOUT: Duration = Duration::from_secs(60);
 const READY_TIMEOUT: Duration = Duration::from_secs(2);
-const FIXED_CAPTURE_BUTTONS: [&str; 9] = [
+const FIXED_CAPTURE_BUTTONS: [&str; 11] = [
     "edit",
     "undo",
     "redo",
@@ -48,9 +45,10 @@ const FIXED_CAPTURE_BUTTONS: [&str; 9] = [
     "save",
     "cancel",
     "selection-size-menu",
+    "selection-style-menu",
+    "selection-style-tune",
     "selection-bar-more",
 ];
-const SELECTION_BAR_BUTTONS: [&str; 2] = ["selection-size-menu", "selection-bar-more"];
 const AREA: Rect = Rect {
     x: 80,
     y: 100,
@@ -148,14 +146,6 @@ fn capture_selection_bar(
             && bar.panel.bottom() > main.y),
         "选区条与主工具栏发生重叠",
     )?;
-    // 样式组：空间够时五个缩略图 + “调整”，收起时只剩当前样式一个按钮。
-    let mut style = Vec::new();
-    if bar.display == SelectionBarDisplay::Compact {
-        style.push("selection-style-menu");
-    } else {
-        style.extend(FinishPreset::ALL.map(|look| look_id(look, false)));
-        style.push("selection-style-tune");
-    }
     let mut entries = HashMap::new();
     entries.insert(
         "selection-bar",
@@ -164,12 +154,12 @@ fn capture_selection_bar(
             bar.panel.y + bar.panel.height / 2.,
         ),
     );
-    for id in FIXED_CAPTURE_BUTTONS.into_iter().chain(style) {
+    for id in FIXED_CAPTURE_BUTTONS {
         let point = positions
             .get(id)
             .copied()
             .ok_or_else(|| format!("截图固定入口未绘制：{id}"))?;
-        if FIXED_CAPTURE_BUTTONS.contains(&id) && !SELECTION_BAR_BUTTONS.contains(&id) {
+        if !id.starts_with("selection-") {
             ensure(
                 panel_contains(main, point) && !panel_contains(bar.panel, point),
                 "截图固定主栏入口移入选区条或超出主栏",

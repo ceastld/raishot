@@ -189,11 +189,12 @@ pub(crate) fn cycle(
     }
 }
 
-/// 主栏上悬停展开气泡的按钮：绘制工具组与识别。
+/// 悬停展开气泡的按钮。主栏和选区条共用一份展开状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flyout {
     Tools(ToolGroup),
     Recognize,
+    SelectionStyle,
 }
 
 /// 识别气泡的各项；主按钮执行本次会话最近使用的一项（默认文字识别）。
@@ -292,6 +293,11 @@ pub(crate) struct FlyoutHover {
 impl FlyoutHover {
     pub(crate) fn open(&self) -> Option<Flyout> {
         self.open
+    }
+    /// 单击可直接展开，无需等悬停计时；已经悬停展开时保持打开。
+    pub(crate) fn show(&mut self, flyout: Flyout) {
+        self.close();
+        self.open = Some(flyout);
     }
     fn timer(&mut self) -> (u64, Duration) {
         self.generation = self.generation.wrapping_add(1);
@@ -525,6 +531,23 @@ mod tests {
         assert_eq!(hover.open(), None);
         // 不允许时只记录悬停。
         assert!(hover.enter_root(shape, false).is_none());
+        assert_eq!(hover.open(), None);
+    }
+
+    #[test]
+    fn toolbar_flyout_selection_style_click_replaces_pending_group_and_survives_hover() {
+        let mut hover = FlyoutHover::default();
+        let (pending, _) = hover.enter_root(Flyout::Recognize, true).unwrap();
+        hover.show(Flyout::SelectionStyle);
+        assert!(!hover.fire(pending));
+        assert_eq!(hover.open(), Some(Flyout::SelectionStyle));
+        assert!(hover.enter_root(Flyout::SelectionStyle, true).is_none());
+        hover.show(Flyout::SelectionStyle);
+        let (leaving, _) = hover.leave_root(Flyout::SelectionStyle).unwrap();
+        hover.enter_panel();
+        assert!(!hover.fire(leaving));
+        let (leaving, _) = hover.leave_panel().unwrap();
+        assert!(hover.fire(leaving));
         assert_eq!(hover.open(), None);
     }
 

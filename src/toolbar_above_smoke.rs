@@ -2,7 +2,7 @@
 use crate::{
     annotation::{Annotation, Point, Style, Tool},
     canvas_source::CanvasSource,
-    capture_selection_bar::{SelectionBarDisplay, SelectionBarLayout},
+    capture_selection_bar::SelectionBarLayout,
     capture_view::CaptureView,
     editor::Editor,
     export,
@@ -78,17 +78,12 @@ fn contains(rect: PanelRect, p: (f32, f32)) -> bool {
 fn overlaps(a: PanelRect, b: PanelRect) -> bool {
     a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
 }
-/// 选区条里始终在的入口：尺寸、样式组、更多；样式组收起时只剩一个单按钮。
-fn bar_entries(bar: SelectionBarLayout) -> Vec<&'static str> {
-    let mut ids = vec!["selection-size-menu", "selection-bar-more"];
-    if bar.display == SelectionBarDisplay::Compact {
-        ids.push("selection-style-menu");
-    } else {
-        ids.extend(FinishPreset::ALL.map(|look| look_id(look, false)));
-        ids.push("selection-style-tune");
-    }
-    ids
-}
+const BAR_ENTRIES: [&str; 4] = [
+    "selection-size-menu",
+    "selection-style-menu",
+    "selection-style-tune",
+    "selection-bar-more",
+];
 async fn painted(
     owner: WindowHandle<CaptureView>,
     input: Input,
@@ -138,7 +133,7 @@ async fn painted(
                 }
                 // 选区条没有整条探针：按布局核对条内各入口都画在条里、不进主栏，条不压两级栏。
                 if let Some(bar) = bar {
-                    if bar_entries(bar).into_iter().any(|id| {
+                    if BAR_ENTRIES.into_iter().any(|id| {
                         !positions.get(id).is_some_and(|p| {
                             contains(bar.panel, *p) && !contains(layout.primary, *p)
                         })
@@ -185,9 +180,7 @@ async fn painted(
             let selected = v.selected()?;
             let layout = v.toolbar_layout(selected, input.scale);
             let bar = v.capture_selection_bar_layout(selected, w);
-            let entries: Vec<_> = bar
-                .map(bar_entries)
-                .unwrap_or_default()
+            let entries: Vec<_> = BAR_ENTRIES
                 .into_iter()
                 .map(|id| (id, positions.get(id).copied()))
                 .collect();
@@ -284,6 +277,20 @@ fn popup_side(value: &Painted, size: (f32, f32), above: bool) -> Result<PanelRec
         return Err(format!("弹窗没有朝整组外侧展开：{rect:?}").into());
     }
     Ok(rect)
+}
+async fn change_look(
+    owner: WindowHandle<CaptureView>,
+    view: &WeakEntity<CaptureView>,
+    input: Input,
+    preset: FinishPreset,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    click(view, input, "selection-style-menu", cx).await?;
+    let id = look_id(preset, false);
+    painted(owner, input, ToolbarPanel::None, &[id], None, cx).await?;
+    click(view, input, id, cx).await?;
+    frame(cx).await;
+    click(view, input, "selection-style-tune", cx).await
 }
 /// 外观面板已换到 `look` 后，按它实际展开的行数定高再核对实绘位置；高度与渲染同一公式。
 async fn finish_painted(
@@ -627,20 +634,8 @@ async fn verify(
     )
     .await?;
     stable(&single, &crop, input.scale)?;
-    let compact = crop.bar.ok_or("截图选区条未绘制")?.display == SelectionBarDisplay::Compact;
     // 原样的外观面板只有一行提示；换成“窗口”多出阴影与边框各行，面板须朝离开选区条的一侧长高。
-    // 条收起时单按钮打开画廊，样式在画廊大缩略图里换。
-    click(
-        &view,
-        input,
-        if compact {
-            "selection-style-menu"
-        } else {
-            "selection-style-tune"
-        },
-        cx,
-    )
-    .await?;
+    click(&view, input, "selection-style-tune", cx).await?;
     let (basic, basic_popup) =
         finish_painted(owner, input, FinishPreset::Raw, &["finish-popup"], cx).await?;
     bar_popup(&basic, basic_popup, monitor, input.scale)?;
@@ -652,7 +647,7 @@ async fn verify(
         folder,
         "above-finish-basic",
     )?;
-    click(&view, input, look_id(FinishPreset::Window, compact), cx).await?;
+    change_look(owner, &view, input, FinishPreset::Window, cx).await?;
     let (advanced, advanced_popup) = finish_painted(
         owner,
         input,
@@ -677,7 +672,7 @@ async fn verify(
         folder,
         "above-finish-advanced",
     )?;
-    click(&view, input, look_id(FinishPreset::Raw, compact), cx).await?;
+    change_look(owner, &view, input, FinishPreset::Raw, cx).await?;
     let (collapsed, collapsed_popup) =
         finish_painted(owner, input, FinishPreset::Raw, &["finish-popup"], cx).await?;
     if collapsed_popup != basic_popup {

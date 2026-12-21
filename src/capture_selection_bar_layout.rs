@@ -1,7 +1,9 @@
 //! 尺寸/外观条布局；只把已投影的物理像素几何转换一次到窗口 DIP。
 use crate::{
-    geometry::Rect, selection_action_layout::SelectionActionLayout,
-    selection_chrome::SelectionChrome, toolbar_layout::PanelRect,
+    geometry::Rect,
+    selection_action_layout::SelectionActionLayout,
+    selection_chrome::SelectionChrome,
+    toolbar_layout::{PanelRect, ToolbarFlyout},
 };
 
 const HEIGHT: f32 = 34.;
@@ -12,8 +14,9 @@ const CORNER_INSET: f32 = 12.;
 pub(crate) enum SelectionBarDisplay {
     /// 样式按钮带样式名。
     Details,
+    /// 只显示样式缩略图与下拉箭头。
     Dimensions,
-    /// 样式按钮只留缩略图；样式面板始终可达。
+    /// 样式按钮只留缩略图，保留旁边的调整按钮。
     Compact,
 }
 
@@ -260,6 +263,23 @@ impl SelectionBarLayout {
         SelectionActionLayout::anchored(self.panel, self.monitor)
     }
 
+    /// 气泡贴着尺寸条，优先朝选区外展开。主栏拖到别的显示器时仍跟随尺寸条。
+    pub(crate) fn style_flyout(
+        self,
+        anchor_x: f32,
+        count: usize,
+        avoid: &[PanelRect],
+    ) -> ToolbarFlyout {
+        ToolbarFlyout::place(
+            self.monitor,
+            self.panel,
+            anchor_x,
+            count,
+            self.panel.y < self.selection.bottom(),
+            avoid,
+        )
+    }
+
     /// 外观面板不挡正在预览的圆角：条外侧 → 选区左 → 选区右，最后才贴着条盖住选区。
     /// `anchor_x` 是效果按钮组左缘，面板与它左对齐。
     pub(crate) fn style_popup(self, width: f32, height: f32, anchor_x: f32) -> PanelRect {
@@ -423,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_bar_drops_output_then_radius_by_measured_width() {
+    fn selection_bar_drops_style_label_then_chevron_by_measured_width() {
         for (width, expected) in [
             (600, SelectionBarDisplay::Details),
             (360, SelectionBarDisplay::Dimensions),
@@ -434,6 +454,26 @@ mod tests {
             assert_eq!(bar.display, expected);
             inside(bar, monitor, 1.);
         }
+    }
+
+    #[test]
+    fn selection_bar_style_flyout_faces_outwards_and_avoids_other_bars() {
+        use crate::toolbar_layout::FLYOUT_TIP_HEIGHT;
+
+        let screen = Rect::full(1200, 800);
+        let bar = layout(screen, crop(100, 250, 400, 300), 1., &[]);
+        let anchor = bar.panel.x + 150.;
+        let top = bar.style_flyout(anchor, 5, &[]);
+        assert!(top.above);
+        assert_eq!(top.panel.bottom() + FLYOUT_TIP_HEIGHT, bar.panel.y);
+        assert_eq!(top.panel.x + top.tip_x, anchor);
+        let flipped = bar.style_flyout(anchor, 5, &[top.panel]);
+        assert!(!flipped.above);
+        assert_eq!(flipped.panel.y - FLYOUT_TIP_HEIGHT, bar.panel.bottom());
+
+        let below = layout(screen, crop(100, 0, 400, 300), 1., &[]);
+        assert!(below.panel.y >= 300.);
+        assert!(!below.style_flyout(below.panel.x + 150., 5, &[]).above);
     }
 
     #[test]

@@ -6,13 +6,21 @@ use crate::{
     geometry::Rect,
     gpui_smoke::{self, Input},
     selection_finish::{FinishEffect, FinishLooks, FinishPreset, SelectionFinishStyle},
-    selection_finish_view::{look_id, FinishSection},
+    selection_finish_view::look_id,
     spotlight_smoke::frame,
     toolbar_layout::ToolbarPanel,
     Result,
 };
 use gpui::{AppContext, AsyncApp, WeakEntity};
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+
+pub(crate) fn background(v: &CaptureView) -> [u8; 4] {
+    if v.light_theme {
+        [255; 4]
+    } else {
+        [40, 40, 40, 255]
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct DocumentState {
@@ -141,32 +149,6 @@ async fn numeric(
     }
     panel(v, ToolbarPanel::Finish, cx).await
 }
-/// 样式按钮的位置：选区条缩略图；条收起成单按钮时打开画廊取大缩略图。
-async fn look_point(
-    v: &WeakEntity<CaptureView>,
-    input: Input,
-    look: FinishPreset,
-    cx: &mut AsyncApp,
-) -> Result<(f32, f32)> {
-    let bar = look_id(look, false);
-    let (inline, gallery) = v
-        .update(cx, |v, _| {
-            (
-                v.ui_positions.borrow().get(bar).copied(),
-                v.toolbar_panel == ToolbarPanel::Finish
-                    && v.finish_section == FinishSection::Gallery,
-            )
-        })
-        .map_err(|e| e.to_string())?;
-    if let Some(p) = inline {
-        return Ok(p);
-    }
-    // 画廊已打开时再点单按钮会把它收起。
-    if !gallery {
-        click(v, input, "selection-style-menu", cx).await?;
-    }
-    at(v, look_id(look, true), cx).await
-}
 /// 单击样式：换上它记住的外观（本专项从出厂外观开始），文档与选区不变。
 async fn look(
     v: &WeakEntity<CaptureView>,
@@ -175,11 +157,16 @@ async fn look(
     doc: &DocumentState,
     cx: &mut AsyncApp,
 ) -> Result<SelectionFinishStyle> {
-    input.click(look_point(v, input, look, cx).await?);
-    frame(cx).await;
-    let preset = v
-        .update(cx, |v, _| v.finish_preset)
+    click(v, input, "selection-style-menu", cx).await?;
+    click(v, input, look_id(look, false), cx).await?;
+    let (preset, open, hover) = v
+        .update(cx, |v, _| {
+            (v.finish_preset, v.flyout.open(), v.finish_hover)
+        })
         .map_err(|e| e.to_string())?;
+    if open.is_some() || hover.is_some() {
+        return Err("选中样式后气泡或预览仍未收起".into());
+    }
     if preset != look {
         return Err(format!("单击样式未换成{look:?}，当前为{preset:?}").into());
     }
@@ -187,24 +174,9 @@ async fn look(
     check(v, expected, doc, cx).await?;
     Ok(expected)
 }
-/// 打开当前样式的调整项；收起时画廊面板里同样带当前样式的调整项。
+/// 打开当前样式的调整项。
 async fn open_tune(v: &WeakEntity<CaptureView>, input: Input, cx: &mut AsyncApp) -> Result<()> {
-    let (open, inline) = v
-        .update(cx, |v, _| {
-            (
-                v.toolbar_panel == ToolbarPanel::Finish,
-                v.ui_positions.borrow().contains_key("selection-style-tune"),
-            )
-        })
-        .map_err(|e| e.to_string())?;
-    if !open {
-        let id = if inline {
-            "selection-style-tune"
-        } else {
-            "selection-style-menu"
-        };
-        click(v, input, id, cx).await?;
-    }
+    click(v, input, "selection-style-tune", cx).await?;
     panel(v, ToolbarPanel::Finish, cx).await
 }
 fn mouse(input: Input, message: u32, p: (f32, f32), down: bool) -> Result<()> {
@@ -248,7 +220,7 @@ async fn output(
             || origin != expected_origin
             || v.effective_finish_style().padding().left != padding
             || image.bgra[3] != 0
-            || image.bgra[center..center + 4] != [255; 4]
+            || image.bgra[center..center + 4] != background(v)
             || !image.bgra.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255)
         {
             return Err(
@@ -354,6 +326,7 @@ pub(crate) async fn verify_capture(
         let expected = look(v, input, FinishPreset::Stroke, &doc, cx).await?;
         return verify_output(v, input, window, expected, &doc, cx).await;
     }
+    let trigger = at(v, "selection-style-menu", cx).await?;
     // 样式直选：卡片=圆角+阴影，描边=圆角+边框，原样=全关，窗口=三者皆有。
     for preset in [
         FinishPreset::Card,
@@ -365,7 +338,26 @@ pub(crate) async fn verify_capture(
     }
     // 悬停只在选区上预览，不提交样式、不动文档。
     let before_hover = state(v, cx).await?;
-    let card = look_point(v, input, FinishPreset::Card, cx).await?;
+    if at(v, "selection-style-menu", cx).await? != trigger {
+        return Err("换样式后选区条的样式按钮发生移动".into());
+    }
+    input.hover((
+        (trigger.0 * input.scale).round() as u32,
+        (trigger.1 * input.scale).round() as u32,
+    ))?;
+    let card = at(v, look_id(FinishPreset::Card, false), cx).await?;
+    v.update(cx, |v, _| -> Result<()> {
+        let positions = v.ui_positions.borrow();
+        if !positions.contains_key("toolbar-flyout")
+            || !FinishPreset::ALL
+                .iter()
+                .all(|look| positions.contains_key(look_id(*look, false)))
+        {
+            return Err("悬停样式按钮后气泡未展示全部五种样式".into());
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())??;
     input.hover((
         (card.0 * input.scale).round() as u32,
         (card.1 * input.scale).round() as u32,
@@ -399,10 +391,28 @@ pub(crate) async fn verify_capture(
         }
         check(v, preset.defaults(), &doc, cx).await?;
     }
-    pass("native_selection_effect_modes_intensity_draft_cancel");
+    input.key(0x1b);
+    frame(cx).await;
+    v.update(cx, |v, _| -> Result<()> {
+        if v.flyout.open().is_some()
+            || v.finish_hover.is_some()
+            || v.ui_positions
+                .borrow()
+                .contains_key(look_id(FinishPreset::Card, false))
+        {
+            return Err("Esc 后样式气泡或预览没有收起".into());
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())??;
+    check(v, FinishPreset::Window.defaults(), &doc, cx).await?;
+    pass("native_selection_style_flyout_click_hover_wheel_escape");
 
     // “调整”只改当前样式：真实滑条拖到最右后抬键，再移动指针不误改。
     open_tune(v, input, cx).await?;
+    if std::env::var("RUSTSHOT_SELECTION_EFFECT_QA_CASE").as_deref() == Ok("flyout") {
+        return Ok(());
+    }
     let mut expected = FinishPreset::Window.defaults();
     let left = at(v, "finish-thickness-start", cx).await?;
     let right = at(v, "finish-thickness-end", cx).await?;

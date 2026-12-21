@@ -14,7 +14,7 @@ use crate::{
     pin_view::PinView,
     selection_finish::{FinishLooks, FinishPreset, SelectionFinishStyle},
     selection_finish_store::SelectionFinishStore,
-    selection_finish_view::{look_id, FinishLayer, FinishSection},
+    selection_finish_view::{look_id, FinishLayer},
     toolbar_layout::ToolbarPanel,
     Result,
 };
@@ -212,32 +212,15 @@ async fn button(
     step(cx).await;
     Ok(())
 }
-/// 单击样式即换上它记住的外观；选区条收起成单按钮时从画廊大缩略图里选。
+/// 从选区条气泡选择样式，应用它记住的外观。
 async fn pick_look(
     view: &WeakEntity<CaptureView>,
     input: Input,
     look: FinishPreset,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let bar = look_id(look, false);
-    let (inline, gallery) = view
-        .update(cx, |v, _| {
-            (
-                v.ui_positions.borrow().contains_key(bar),
-                v.toolbar_panel == ToolbarPanel::Finish
-                    && v.finish_section == FinishSection::Gallery,
-            )
-        })
-        .map_err(|e| e.to_string())?;
-    if inline {
-        button(view, input, bar, cx).await?;
-    } else {
-        // 画廊已打开时再点单按钮会把它收起。
-        if !gallery {
-            button(view, input, "selection-style-menu", cx).await?;
-        }
-        button(view, input, look_id(look, true), cx).await?;
-    }
+    button(view, input, "selection-style-menu", cx).await?;
+    button(view, input, look_id(look, false), cx).await?;
     view.update(cx, |v, _| -> Result<()> {
         if v.finish_preset != look {
             return Err(format!("单击样式未换成{look:?}，当前为{:?}", v.finish_preset).into());
@@ -246,24 +229,9 @@ async fn pick_look(
     })
     .map_err(|e| e.to_string())?
 }
-/// 打开当前样式的调整项：选区条“调整”；收起时画廊面板里同样带当前样式的调整项。
+/// 从选区条打开当前样式的调整项。
 async fn open_tune(view: &WeakEntity<CaptureView>, input: Input, cx: &mut AsyncApp) -> Result<()> {
-    let (open, inline) = view
-        .update(cx, |v, _| {
-            (
-                v.toolbar_panel == ToolbarPanel::Finish,
-                v.ui_positions.borrow().contains_key("selection-style-tune"),
-            )
-        })
-        .map_err(|e| e.to_string())?;
-    if !open {
-        let id = if inline {
-            "selection-style-tune"
-        } else {
-            "selection-style-menu"
-        };
-        button(view, input, id, cx).await?;
-    }
+    button(view, input, "selection-style-tune", cx).await?;
     view.update(cx, |v, _| -> Result<()> {
         if v.toolbar_panel != ToolbarPanel::Finish {
             return Err("选区条未打开当前样式的外观面板".into());

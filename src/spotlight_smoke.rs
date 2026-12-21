@@ -57,6 +57,9 @@ fn hole(area: Rect, a: (f32, f32), b: (f32, f32), radius: f32) -> Annotation {
     item
 }
 pub(crate) fn install(v: &mut CaptureView) -> Result<Rect> {
+    install_with_background(v, [255; 4])
+}
+pub(crate) fn install_with_background(v: &mut CaptureView, background: [u8; 4]) -> Result<Rect> {
     let global = v.source.bounds;
     let monitor = v.source.screen_rect(v.source.current);
     if monitor.width < 1250 || monitor.height < 850 {
@@ -71,7 +74,7 @@ pub(crate) fn install(v: &mut CaptureView) -> Result<Rect> {
     let buffer = image::RgbaImage::from_raw(
         global.width,
         global.height,
-        white(global.width, global.height).bgra,
+        background.repeat(global.width as usize * global.height as usize),
     )
     .ok_or("合成白底尺寸无效")?;
     let preview = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
