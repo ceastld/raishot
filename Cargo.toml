@@ -10,6 +10,10 @@ readme = "README.md"
 # 内部代号 rustshot 不随品牌改名；对外 EXE 名只在下方 [[bin]] 与 src/brand.rs 中定义。
 autobins = false
 
+[features]
+# Dev 默认保留验收入口，发布包不启用。
+smoke-tests = []
+
 [[bin]]
 name = "raishot"
 path = "src/bin/resident.rs"

@@ -545,7 +545,7 @@ fn prepare_capture(
     prelude.prepare_enter_qpc = prelude.clock();
     // 首屏先消费不可变原生冻结图，CPU 预览在原生 Ready 后从同次冻结源读回。
     // 不创建另一套应用 D3D 设备，也不从已带选区的窗口或桌面重新采集。
-    let fixture = matches!(smoke, Smoke::StartupSurface);
+    let fixture = crate::smoke_tests::ENABLED && matches!(smoke, Smoke::StartupSurface);
     let early = uses_startup_surface(smoke);
     // 本次的系统滚轮设置与屏幕冻结并行；ticket 在失败/取消时也会等待查询退出。
     let mut pending_wheel =
@@ -1101,7 +1101,7 @@ fn run_mode_quick(full_screen: bool, all_screens: bool, smoke: Smoke, quick: u32
             move |window, cx| {
                 window.set_window_title(concat!(crate::brand_name!(), " · GPUI"));
                 let native = hwnd(window);
-                let framebuffer_qa = matches!(smoke, Smoke::Full)
+                let framebuffer_qa = crate::smoke_tests::ENABLED && matches!(smoke, Smoke::Full)
                     && std::env::var("RUSTSHOT_SMOKE_CASE").as_deref() == Ok("highlighter")
                     && std::env::var("RUSTSHOT_HIGHLIGHTER_QA_GPU_FRAMEBUFFER").as_deref() == Ok("1");
                 unsafe {
@@ -1289,28 +1289,30 @@ fn run_mode_quick(full_screen: bool, all_screens: bool, smoke: Smoke, quick: u32
                     }).unwrap_or(true)
                 });
                 if let Some(surface) = surface {
-                    if matches!(smoke, Smoke::StartupSurface) {
+                    if crate::smoke_tests::ENABLED && matches!(smoke, Smoke::StartupSurface) {
                         crate::startup_surface_smoke::schedule(&view, window, cx, surface.clone(), errors_in_view.clone());
                     }
                     crate::startup_handoff::schedule(&view, window, cx, surface, started, matches!(smoke, Smoke::Startup), errors_in_view);
-                } else if matches!(smoke, Smoke::Startup) {
-                    crate::startup_probe::schedule(&view, window, cx, started, errors_in_view);
-                } else if matches!(smoke, Smoke::Customization) {
-                    crate::customization_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::SelectionFinish) {
-                    crate::selection_finish_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::Rotation) {
-                    crate::rotation_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::Spotlight) {
-                    crate::spotlight_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::RadiusHandle) {
-                    crate::radius_handle_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::Parameter) {
-                    crate::parameter_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::VectorAa) {
-                    crate::vector_aa_smoke::schedule(&view, window, cx, errors_in_view);
-                } else if matches!(smoke, Smoke::Full) {
-                    gpui_smoke::schedule(&view, window, cx, started, preview_ms, errors_in_view);
+                } else if crate::smoke_tests::ENABLED {
+                    if matches!(smoke, Smoke::Startup) {
+                        crate::startup_probe::schedule(&view, window, cx, started, errors_in_view);
+                    } else if matches!(smoke, Smoke::Customization) {
+                        crate::customization_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::SelectionFinish) {
+                        crate::selection_finish_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::Rotation) {
+                        crate::rotation_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::Spotlight) {
+                        crate::spotlight_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::RadiusHandle) {
+                        crate::radius_handle_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::Parameter) {
+                        crate::parameter_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::VectorAa) {
+                        crate::vector_aa_smoke::schedule(&view, window, cx, errors_in_view);
+                    } else if matches!(smoke, Smoke::Full) {
+                        gpui_smoke::schedule(&view, window, cx, started, preview_ms, errors_in_view);
+                    }
                 }
                 view
             },

@@ -497,6 +497,8 @@ pub fn run() -> Result<()> {
     if let Some(code) = crate::capture_result_cli::dispatch(&args)? {
         std::process::exit(code);
     }
+    // 预检协议必须优先返回自己的结构化错误，即使参数中混入了验收开关。
+    crate::smoke_tests::check(&args)?;
     if let Some(report) = ocr_inputs_json(&args)? {
         println!("{report}");
         return Ok(());
@@ -522,7 +524,7 @@ pub fn run() -> Result<()> {
             Err("单次截图未完整完成；请读取JSON阶段回执，不自动重试。".into())
         };
     }
-    if args.iter().any(|arg| arg == "--media-playback-smoke") {
+    if crate::smoke_tests::ENABLED && args.iter().any(|arg| arg == "--media-playback-smoke") {
         if args.len() != 2
             || args[0] != "--media-playback-smoke"
             || args[1].is_empty()
@@ -553,7 +555,7 @@ pub fn run() -> Result<()> {
     if let Some(command) = ocr_command {
         return run_ocr_command(command);
     }
-    if args == ["--ui-smoke"] || args == ["--resident-smoke"] {
+    if crate::smoke_tests::ENABLED && (args == ["--ui-smoke"] || args == ["--resident-smoke"]) {
         std::env::set_var(
             "RUSTSHOT_DATA_DIR",
             std::env::current_dir()?.join("target/qa/settings"),
@@ -565,7 +567,7 @@ pub fn run() -> Result<()> {
         println!("二维码识别：{result}");
         return Ok(());
     }
-    if args == ["--pin-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--pin-smoke"] {
         std::env::set_var("RUSTSHOT_DATA_DIR", "target/qa/pin/settings");
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
@@ -578,7 +580,7 @@ pub fn run() -> Result<()> {
             Err("贴图专项失败".into())
         };
     }
-    if args == ["--fast-capture-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--fast-capture-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -591,7 +593,7 @@ pub fn run() -> Result<()> {
             Err("GDI 冻结色块专项失败".into())
         };
     }
-    if args == ["--path-resource-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--path-resource-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -604,7 +606,7 @@ pub fn run() -> Result<()> {
             Err("路径资源首次绘制/重建专项失败".into())
         };
     }
-    if args == ["--startup-surface-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--startup-surface-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -620,7 +622,7 @@ pub fn run() -> Result<()> {
     if args == ["--hotkey-self-test"] {
         return crate::hotkey_registration_smoke::run();
     }
-    if args == ["--pin-workspace-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--pin-workspace-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -632,7 +634,7 @@ pub fn run() -> Result<()> {
             Err("贴图工作区专项失败".into())
         };
     }
-    if args == ["--save-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--save-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -644,7 +646,7 @@ pub fn run() -> Result<()> {
             Err("保存工作流专项失败".into())
         };
     }
-    if args == ["--customization-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--customization-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -656,7 +658,7 @@ pub fn run() -> Result<()> {
             Err("快捷键/工具栏自定义专项失败".into())
         };
     }
-    if args == ["--selection-finish-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--selection-finish-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -668,7 +670,7 @@ pub fn run() -> Result<()> {
             Err("选区外观专项失败".into())
         };
     }
-    if args == ["--startup-probe"] {
+    if crate::smoke_tests::ENABLED && args == ["--startup-probe"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -688,7 +690,9 @@ pub fn run() -> Result<()> {
     if args == ["--vector-self-test"] {
         return crate::vector_quality::run();
     }
-    if args == ["--vector-aa-smoke"] || args == ["--rotation-smoke"] {
+    if crate::smoke_tests::ENABLED
+        && (args == ["--vector-aa-smoke"] || args == ["--rotation-smoke"])
+    {
         let rotation = args[0] == "--rotation-smoke";
         std::env::set_var(
             "RUSTSHOT_DATA_DIR",
@@ -726,7 +730,7 @@ pub fn run() -> Result<()> {
     if args == ["--record-codec-benchmark"] {
         return crate::recording_codec_benchmark::run();
     }
-    if args == ["--recording-ui-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--recording-ui-smoke"] {
         let status = std::process::Command::new(
             std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE),
         )
@@ -744,13 +748,20 @@ pub fn run() -> Result<()> {
     if args == ["--idle-probe"] {
         return ui::idle_probe();
     }
-    if args == ["--resident-smoke"] {
+    if crate::smoke_tests::ENABLED && args == ["--resident-smoke"] {
         return ui::resident_smoke();
     }
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{name} {}\n\n  {resident}                         托盘待机，默认 Ctrl+1 截图 / Ctrl+2 剪贴板贴图（可在设置修改）\n  {cli} --capture               交互截图一次\n  {cli} --output shot.png       截取鼠标所在显示器\n    [--region x,y,width,height]        仅导出指定选区\n    [--all-screens]                    导出全部屏幕；坐标相对于虚拟桌面原点\n  {cli} --pin-file image.png [--at x,y]  直接贴图；位置为屏幕物理像素\n  {cli} --edit-file image.png   直接打开图片编辑器\n  {cli} --pin-clipboard [--at x,y]  图片或纯文本剪贴板贴图\n  {cli} --benchmark 5           测量 5 次冷启动截图和裁剪\n    [--output shot.png]                包含 PNG 编码与写盘测量\n  {cli} --vector-self-test      合成曲线箭头与可编辑折线样图\n  {cli} --pencil-self-test      合成铅笔矢量/导出图及算法耗时\n  {cli} --ui-smoke              打开预览，验证双屏/标注/工具栏后自动退出\n  {cli} --selection-finish-smoke 验证选区圆角/阴影/边框和导出后自动退出\n  {cli} --startup-probe         验证首帧、原生取消和资源回收\n  {cli} --hotkey-self-test      验证原生热键冲突、切换和清理\n  {cli} --customization-smoke   验证快捷键录制及截图/贴图工具栏配置\n  {cli} --self-test             验证真实 GPU 裁剪/旋转和 PNG 色彩\n  {cli} --ocr-file image.png    文件 OCR，输出文字和原图视觉行／词框 JSON\n    [--ocr-provider ppocr|windows]     默认 ppocr；Windows 为显式独立提供者\n    [--ocr-profile tiny|small]         文件 OCR/文字检测选择模型，默认 tiny；仅 ppocr\n    [--ocr-text-json]                  默认仅输出 kind、provider 和原文 text，不能与 --ocr-layout 同用\n    [--ocr-expected-sha256 <64位小写十六进制>] 仅配合 --ocr-provider windows --ocr-text-json，核验本机文件（最多 64 MiB）并返回 input_sha256\n    [--ocr-layout original|auto]       追加复制排版及原文范围映射；默认保留原文\n  {cli} --detect-text-file image.png  独立 PP-OCR 文字检测，只输出框 JSON\n  {cli} --ocr-self-test-ppocr   Rust 进程内 PP-OCR 后台自测\n  {cli} --ocr-self-test [--ocr-provider ppocr|windows]  指定提供者后台自测\n  {cli} --record-codec-benchmark 合成画面编解码对比（不读取桌面）\n  {cli} --convert-gif input.mp4 --output result.gif [--gif-fps 15]  转为GIF并输出阶段耗时\n  {cli} --record-self-test      DXGI 录屏、暂停、MF 编码 MP4 与 GIF 转换
-  {cli} --recording-ui-smoke    录屏工具栏→录制→框内预览→关闭（不抢焦点）\n  {cli} --qr-self-test image.png 二维码识别\n", env!("CARGO_PKG_VERSION"), name = crate::brand::NAME, resident = crate::brand::RESIDENT_EXE, cli = crate::brand::CLI_EXE.trim_end_matches(".exe"));
-        println!("  {cli} {flag}    框选后在内存中使用 Windows OCR，返回 JSON，不自动复制或保存截图", cli = crate::brand::CLI_EXE.trim_end_matches(".exe"), flag = crate::capture_result_cli::OCR_FLAG);
+        println!("{name} {}\n\n  {resident}                         托盘待机，默认 Ctrl+1 截图 / Ctrl+2 剪贴板贴图（可在设置修改）\n  {cli} --capture               交互截图一次\n  {cli} --output shot.png       截取鼠标所在显示器\n    [--region x,y,width,height]        仅导出指定选区\n    [--all-screens]                    导出全部屏幕；坐标相对于虚拟桌面原点\n  {cli} --pin-file image.png [--at x,y]  直接贴图；位置为屏幕物理像素\n  {cli} --edit-file image.png   直接打开图片编辑器\n  {cli} --pin-clipboard [--at x,y]  图片或纯文本剪贴板贴图\n  {cli} --benchmark 5           测量 5 次冷启动截图和裁剪\n    [--output shot.png]                包含 PNG 编码与写盘测量\n  {cli} --vector-self-test      合成曲线箭头与可编辑折线样图\n  {cli} --pencil-self-test      合成铅笔矢量/导出图及算法耗时\n  {cli} --hotkey-self-test      验证原生热键冲突、切换和清理\n  {cli} --self-test             验证真实 GPU 裁剪/旋转和 PNG 色彩\n  {cli} --ocr-file image.png    文件 OCR，输出文字和原图视觉行／词框 JSON\n    [--ocr-provider ppocr|windows]     默认 ppocr；Windows 为显式独立提供者\n    [--ocr-profile tiny|small]         文件 OCR/文字检测选择模型，默认 tiny；仅 ppocr\n    [--ocr-text-json]                  默认仅输出 kind、provider 和原文 text，不能与 --ocr-layout 同用\n    [--ocr-expected-sha256 <64位小写十六进制>] 仅配合 --ocr-provider windows --ocr-text-json，核验本机文件（最多 64 MiB）并返回 input_sha256\n    [--ocr-layout original|auto]       追加复制排版及原文范围映射；默认保留原文\n  {cli} --detect-text-file image.png  独立 PP-OCR 文字检测，只输出框 JSON\n  {cli} --ocr-self-test-ppocr   Rust 进程内 PP-OCR 后台自测\n  {cli} --ocr-self-test [--ocr-provider ppocr|windows]  指定提供者后台自测\n  {cli} --record-codec-benchmark 合成画面编解码对比（不读取桌面）\n  {cli} --convert-gif input.mp4 --output result.gif [--gif-fps 15]  转为GIF并输出阶段耗时\n  {cli} --record-self-test      DXGI 录屏、暂停、MF 编码 MP4 与 GIF 转换
+  {cli} --qr-self-test image.png 二维码识别\n", env!("CARGO_PKG_VERSION"), name = crate::brand::NAME, resident = crate::brand::RESIDENT_EXE, cli = crate::brand::CLI_EXE.trim_end_matches(".exe"));
+        if crate::smoke_tests::ENABLED {
+            println!("  {cli} --ui-smoke              打开预览，验证双屏/标注/工具栏后自动退出\n  {cli} --selection-finish-smoke 验证选区圆角/阴影/边框和导出后自动退出\n  {cli} --startup-probe         验证首帧、原生取消和资源回收\n  {cli} --customization-smoke   验证快捷键录制及截图/贴图工具栏配置\n  {cli} --recording-ui-smoke    录屏工具栏→录制→框内预览→关闭（不抢焦点）", cli = crate::brand::CLI_EXE.trim_end_matches(".exe"));
+        }
+        println!(
+            "  {cli} {flag}    框选后在内存中使用 Windows OCR，返回 JSON，不自动复制或保存截图",
+            cli = crate::brand::CLI_EXE.trim_end_matches(".exe"),
+            flag = crate::capture_result_cli::OCR_FLAG
+        );
         println!(
             "  {cli} {OCR_INPUTS_FLAG} <图片绝对路径> ...\n    单独使用，按顺序输出 1 至 4 个本机 PNG、JPEG、BMP 或 WebP 文件的 SHA-256（每个最多 64 MiB）\n    只读取文件字节，不验证图像有效性，不识字，不写入",
             cli = crate::brand::CLI_EXE.trim_end_matches(".exe")
@@ -809,7 +820,7 @@ fn parse_capture_command(args: &[String]) -> Result<CaptureCommand<'_>> {
                 quick_ids.push(id.as_str());
                 i += 1;
             }
-            "--ui-smoke" => smoke = true,
+            "--ui-smoke" if crate::smoke_tests::ENABLED => smoke = true,
             "--self-test" => self_test = true,
             "--all-screens" => all_screens = true,
             other => return Err(format!("未知参数：{other}").into()),

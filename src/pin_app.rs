@@ -213,7 +213,7 @@ fn run_with(
     requested_origin: Option<(i32, i32)>,
     record: Option<String>,
 ) -> Result<()> {
-    if mode == "--pin-smoke" {
+    if crate::smoke_tests::ENABLED && mode == "--pin-smoke" {
         if std::env::var("RUSTSHOT_PIN_SMOKE_CASE").as_deref() == Ok("menu") {
             std::env::set_var(
                 "RUSTSHOT_DATA_DIR",
@@ -274,7 +274,7 @@ fn run_with(
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor);
             }
             let origin = requested_origin.unwrap_or((cursor.x, cursor.y));
-            if mode == "--pin-smoke" {
+            if crate::smoke_tests::ENABLED && mode == "--pin-smoke" {
                 *errors.borrow_mut() = Some("贴图专项未完成全部步骤".into());
                 if matches!(
                     std::env::var("RUSTSHOT_PIN_SMOKE_CASE").as_deref(),

@@ -23,6 +23,8 @@ cargo build --locked
 
 日常开发默认使用 Dev，产物位于 `target/debug`；发布构建由 CI 负责。验证只做证明改动所需的范围，相关代码没有变化时不重复已经通过的检查。PR 中写明实际验证范围和仍未验证的交互。
 
+Dev 默认提供界面冒烟测试。常规发布包不链接这组验收入口，传入 `--smoke`、`--*-smoke`、`--startup-probe` 或 `--long-clip-preview` 会报错退出，避免意外进入截图。需要在关闭调试断言的构建中验收时，给构建命令显式添加 `--features smoke-tests`。CLI 和 GPUI 必须使用相同构建配置。
+
 ## 格式化
 
 只格式化本次修改的 Rust 文件：

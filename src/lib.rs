@@ -219,6 +219,7 @@ mod quick_action_store;
 mod quick_action_tests;
 mod quick_toast;
 mod settings_quick_actions;
+pub mod smoke_tests;
 mod table_clipboard;
 #[cfg(test)]
 mod table_eval;

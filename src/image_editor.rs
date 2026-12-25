@@ -1064,7 +1064,7 @@ pub fn run(path: Option<PathBuf>, smoke: bool) -> Result<()> {
             })
             .detach();
             let errors = errors.clone();
-            if smoke {
+            if crate::smoke_tests::ENABLED && smoke {
                 let result = crate::image_smoke::fixture()
                     .and_then(|(image, path)| open(image, Some(path), cx));
                 match result {

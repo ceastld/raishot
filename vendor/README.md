@@ -1,5 +1,7 @@
 # GPUI 本地依赖
 
+`gpui/Cargo.toml` 显式启用 image 0.25.10 的原有格式和并行处理，仅去除 AVIF 编码器。Windows 剪贴板仍写入 PNG，AVIF 图片继续走应用的系统解码路径。
+
 2026-10-12 修复 Debug 编辑标注不可见：Windows 调试版原在启动时从工作区读取 HLSL，旧 EXE 会与继续开发后的新缓冲布局混用。现在主着色器、Emoji 着色器及 alpha helper 均随编译产物固定，用 `D3DCompile` 编译内存源码；Release 仍使用构建时 DXBC。旧 renderer 与新 HLSL 的隐藏 GPU 探针实际复现路径不可见；匹配来源的三类画布 15 阶段通过，内置源缺文件测试实际覆盖 20 个 shader 入口。详见 标注可见性修复。
 
 Debug 贴图窗口初始化补丁位于 `gpui/build.rs` 和 `gpui/src/platform/windows/directx_renderer.rs`：SDK 的 FXC 可用时，以 `/Od /Zi` 在构建期预编译全部 20 个入口，首次截图和后续贴图均直接使用同次构建字节码；三份 HLSL 与 FXC／PATH 环境变更会触发重新生成。无 SDK 时仍编译内置源码，按模块与 Vertex／Fragment 入口在当前进程缓存成功的不可变字节码，失败允许重试。每窗口继续独立创建 shader 对象与可变缓冲；Release 保留 `/O3`、缺 FXC 或编译错误时失败的语义。
