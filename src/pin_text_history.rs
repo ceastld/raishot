@@ -40,6 +40,7 @@ struct WireHistoryObject {
     group: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     nested_groups: Vec<u64>,
+    #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
     annotation: WireTextObject,
 }
 
@@ -56,7 +57,9 @@ enum WireCommand {
     },
     Replace {
         index: usize,
+        #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
         before: WireTextObject,
+        #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
         after: Box<WireTextObject>,
     },
     Clear {

@@ -195,7 +195,7 @@ impl SettingsView {
             Capture::Screen => "fullscreen",
             Capture::Record => "record",
         };
-        if let Err(error) = crate::embedded_resident::dispatch(action) {
+        if let Err(error) = crate::embedded_resident::dispatch_from_workspace(action) {
             self.status = error;
         }
         cx.notify();

@@ -302,7 +302,7 @@ fn command_needs_foreground(target: HotkeyTarget) -> bool {
     )
 }
 
-fn capture_command_parameter(target: HotkeyTarget) -> Option<usize> {
+pub(crate) fn capture_command_parameter(target: HotkeyTarget) -> Option<usize> {
     match target {
         HotkeyTarget::Capture => Some(0),
         HotkeyTarget::CurrentScreen => Some(1),
@@ -1766,6 +1766,12 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                     }
                 }
             }
+            #[cfg(feature = "embedded-host")]
+            let from_workspace = message.message == crate::embedded_resident::WORKSPACE_CAPTURE;
+            #[cfg(feature = "embedded-host")]
+            if from_workspace {
+                message.message = CAPTURE_MESSAGE;
+            }
             match message.message {
                 #[cfg(feature = "embedded-host")]
                 crate::embedded_resident::NAVIGATE => {
@@ -2149,7 +2155,9 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                         let argument = worker_argument(CAPTURE_MESSAGE, parameter, smoke);
                         #[cfg(feature = "embedded-host")]
                         if starts_capture(argument) {
-                            if let Err(error) = crate::embedded_resident::before_capture() {
+                            if let Err(error) =
+                                crate::embedded_resident::before_capture(from_workspace)
+                            {
                                 balloon(&native, &error, true);
                                 continue;
                             }

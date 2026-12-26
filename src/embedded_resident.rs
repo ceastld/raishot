@@ -20,6 +20,8 @@ use windows::Win32::{
 
 pub(crate) const ACTION: u32 = WM_APP + 0x310;
 pub(crate) const NAVIGATE: u32 = WM_APP + 0x311;
+/// 来源随单条请求排队，不能在热键和窗口按钮之间共享“下次隐藏”标记。
+pub(crate) const WORKSPACE_CAPTURE: u32 = WM_APP + 0x312;
 pub(crate) const CLOSE_PINS: usize = 0x100;
 pub(crate) const HIDE_PINS: usize = 0x101;
 pub(crate) const SHOW_PINS: usize = 0x102;
@@ -70,7 +72,7 @@ struct Session {
     stopping: AtomicBool,
     ready: mpsc::Sender<Result<(), String>>,
     navigate: Box<dyn Fn(&'static str) + Send + Sync>,
-    before_capture: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+    before_capture: Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
     notify: Box<dyn Fn(&str, bool) + Send + Sync>,
     bindings: Mutex<Snapshot>,
     // 宿主图片交接保留 Child，另持进程句柄，原进程结束后不再按数字 PID 认领。
@@ -112,9 +114,10 @@ impl Drop for Guard {
 }
 
 /// 只为真实的主宿主调用一次。回调在事件线程中执行，主窗口绘制必须由宿主投递回 UI 线程。
+/// before_capture 收到 true 时才由主窗口内的操作发起，可先收起该窗口。
 pub fn start(
     navigate: impl Fn(&'static str) + Send + Sync + 'static,
-    before_capture: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    before_capture: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static,
     notify: impl Fn(&str, bool) + Send + Sync + 'static,
 ) -> Result<Guard, String> {
     let (ready, started) = mpsc::channel();
@@ -214,9 +217,9 @@ pub(crate) fn open_page(name: &'static str) {
     }
 }
 
-pub(crate) fn before_capture() -> Result<(), String> {
+pub(crate) fn before_capture(from_workspace: bool) -> Result<(), String> {
     let state = session().ok_or_else(missing)?;
-    (state.before_capture)()
+    (state.before_capture)(from_workspace)
 }
 
 pub(crate) fn notify(text: &str, error: bool) {
@@ -277,6 +280,15 @@ pub fn quick_actions() -> Vec<(String, String)> {
 
 /// 与热键共享同一队列。成功只代表受理，截图或保存的最终结果由工作窗口反馈。
 pub fn dispatch(action: &str) -> Result<(), String> {
+    dispatch_with_message(action, crate::ui::CAPTURE_MESSAGE)
+}
+
+/// 限主窗口内的显式操作。热键、托盘和其他浮窗使用 dispatch。
+pub fn dispatch_from_workspace(action: &str) -> Result<(), String> {
+    dispatch_with_message(action, WORKSPACE_CAPTURE)
+}
+
+fn dispatch_with_message(action: &str, capture_message: u32) -> Result<(), String> {
     let state = session().ok_or_else(missing)?;
     let hwnd = HWND(state.hwnd.load(Ordering::Acquire) as _);
     if PAGES.contains(&canonical_page(action)) {
@@ -286,6 +298,9 @@ pub fn dispatch(action: &str) -> Result<(), String> {
         .iter()
         .position(|&t| action_key(t) == action || t.id() == action)
     {
+        if let Some(parameter) = crate::ui::capture_command_parameter(HotkeyTarget::ALL[index]) {
+            return post(hwnd, capture_message, parameter);
+        }
         return post(hwnd, ACTION, index);
     }
     let parameter = match action {
@@ -303,7 +318,7 @@ pub fn dispatch(action: &str) -> Result<(), String> {
             (recipe.pack().map_err(|e| e.to_string())? as usize) << 32
         }
     };
-    post(hwnd, crate::ui::CAPTURE_MESSAGE, parameter)
+    post(hwnd, capture_message, parameter)
 }
 
 pub fn register_pin(pid: u32) {

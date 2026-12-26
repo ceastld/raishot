@@ -772,10 +772,11 @@ impl SettingsView {
                         run.on_click(cx.listener(move |view, _, _, cx| {
                             if view.quick_controls_ready(cx) {
                                 view.stop_recording_hotkey();
-                                view.status =
-                                    crate::embedded_resident::dispatch(&format!("quick:{run_id}"))
-                                        .err()
-                                        .unwrap_or_default();
+                                view.status = crate::embedded_resident::dispatch_from_workspace(
+                                    &format!("quick:{run_id}"),
+                                )
+                                .err()
+                                .unwrap_or_default();
                                 cx.notify();
                             }
                         }))

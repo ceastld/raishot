@@ -872,6 +872,7 @@ struct PlacementWire {
 enum LayoutWire {
     Exact {
         origin: (i32, i32),
+        #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
         scale: f32,
     },
     Scroll {

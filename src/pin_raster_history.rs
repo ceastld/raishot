@@ -32,13 +32,16 @@ pub(super) struct WireHistory {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct WireHistoryObject {
     pub(super) id: u64,
+    #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
     pub(super) annotation: WireObject,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(super) enum WireCommand {
     CropMask {
+        #[serde(default, deserialize_with = "crate::pin_model::read_buffered_json")]
         before: Option<Vec<[f32; 2]>>,
+        #[serde(default, deserialize_with = "crate::pin_model::read_buffered_json")]
         after: Option<Vec<[f32; 2]>>,
     },
     Insert {
@@ -47,7 +50,9 @@ pub(super) enum WireCommand {
     },
     Replace {
         index: usize,
+        #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
         before: WireObject,
+        #[serde(deserialize_with = "crate::pin_model::read_buffered_json")]
         after: Box<WireObject>,
     },
     Remove {
@@ -73,6 +78,26 @@ pub(super) enum WireCommand {
         after: Vec<u64>,
     },
 }
+#[cfg(test)]
+#[test]
+fn buffered_crop_mask_reads_fractional_points_but_rejects_invalid_types() {
+    let data = r#"{"kind":"batch","commands":[{"kind":"cropMask","before":null,"after":[[10.50,-2.5e-1],[0,1.0]]}]}"#;
+    let command: WireCommand = serde_json::from_str(data).unwrap();
+    let WireCommand::Batch { commands } = command else {
+        unreachable!();
+    };
+    assert_eq!(
+        commands,
+        vec![WireCommand::CropMask {
+            before: None,
+            after: Some(vec![[10.5, -0.25], [0., 1.]]),
+        }]
+    );
+    for invalid in [r#""10.5""#, r#"{"x":1}"#, "null", "true"] {
+        assert!(serde_json::from_str::<WireCommand>(&data.replace("10.50", invalid)).is_err());
+    }
+}
+
 fn mask_wire(mask: &Option<Polygon>) -> Option<Vec<[f32; 2]>> {
     mask.as_ref()
         .map(|m| m.points.iter().map(|p| [p.x, p.y]).collect())

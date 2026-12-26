@@ -4,6 +4,24 @@ use crate::{capture::Image, Result};
 mod processing_snapshot;
 pub(crate) use processing_snapshot::WireProcessingHistory;
 
+/// 仅用于内部标签或 flatten 已缓存过的 JSON 载荷。宿主启用 arbitrary_precision
+/// 时，Serde 的中间表示用映射暂存小数，直接交给 f32 会拒绝历史记录。
+/// 先让 serde_json 还原数字，再按原字段类型读取，保留整数 ID 和原有模型校验。
+pub(crate) fn read_buffered_json<'de, D, T>(input: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    #[cfg(feature = "embedded-host")]
+    {
+        use serde::Deserialize;
+        let value = serde_json::Value::deserialize(input)?;
+        serde_json::from_value(value).map_err(serde::de::Error::custom)
+    }
+    #[cfg(not(feature = "embedded-host"))]
+    T::deserialize(input)
+}
+
 pub(crate) const MAX_PIN_WINDOW_SIDE: u32 = 16_384;
 pub(crate) fn default_shadow_enabled() -> bool {
     true

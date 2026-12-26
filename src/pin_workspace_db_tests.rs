@@ -64,6 +64,23 @@ fn text_document(body: &str) -> WireTextDocument {
 }
 
 #[test]
+fn pin_workspace_db_append_after_text_history_roundtrips_existing_document() {
+    let fixture = Fixture::new();
+    let document = text_document("带历史的贴图");
+    let mut workspace = Workspace {
+        pins: vec![entry(0, Some(document.clone()))],
+        ..Workspace::default()
+    };
+    write(&fixture.0, &encoded_manifest(&workspace).unwrap()).unwrap();
+    workspace = load(&fixture.0).unwrap();
+    workspace.pins.push(entry(1, None));
+    write(&fixture.0, &encoded_manifest(&workspace).unwrap()).unwrap();
+    let loaded = load(&fixture.0).unwrap();
+    assert_eq!(loaded.pins.len(), 2);
+    assert_eq!(loaded.pins[0].text_document.as_ref(), Some(&document));
+}
+
+#[test]
 fn pin_workspace_db_import_once_preserves_legacy_and_uses_database_afterwards() {
     let fixture = Fixture::new();
     let pin = entry(0, Some(text_document("当前矢量文字")));
