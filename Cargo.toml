@@ -13,6 +13,8 @@ autobins = false
 [features]
 # Dev 默认保留验收入口，发布包不启用。
 smoke-tests = []
+# 由外层桌面应用管理托盘、热键、开机启动与版本更新。
+embedded-host = []
 
 [[bin]]
 name = "raishot"

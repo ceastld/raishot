@@ -107,11 +107,10 @@ pub(crate) fn launch(page: MainPage) -> crate::Result<()> {
     if SettingsView::activate_existing(Some(page))? {
         return Ok(());
     }
-    let child =
-        std::process::Command::new(std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE))
-            .args(["--settings", "--page", page.name()])
-            .creation_flags(0x08000000)
-            .spawn()?;
+    let child = crate::brand::worker_command()?
+        .args(["--settings", "--page", page.name()])
+        .creation_flags(0x08000000)
+        .spawn()?;
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
     }

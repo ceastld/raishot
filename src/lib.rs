@@ -4,6 +4,8 @@
 pub mod i18n;
 #[macro_use]
 pub mod brand;
+#[cfg(feature = "embedded-host")]
+pub mod embedded;
 mod annotation;
 mod arrow_geometry;
 mod audio_capture;

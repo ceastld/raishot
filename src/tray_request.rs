@@ -3,7 +3,7 @@
 use crate::Result;
 use std::{
     collections::VecDeque, ffi::OsString, os::windows::process::CommandExt, path::PathBuf,
-    process::Command, sync::Mutex,
+    sync::Mutex,
 };
 use windows::{
     core::w,
@@ -105,42 +105,44 @@ pub(crate) fn take() -> Vec<Request> {
 
 /// 有托盘时交给托盘启动；没有托盘（独立运行）时直接启动。
 pub(crate) fn send(request: Request) -> Result<()> {
-    unsafe {
-        if let Ok(tray) = FindWindowW(w!("RustShot.MVP.Window"), None) {
-            if !tray.0.is_null() {
-                let mut process = 0;
-                GetWindowThreadProcessId(tray, Some(&mut process));
-                if process != 0 {
-                    let _ = AllowSetForegroundWindow(process);
+    if !cfg!(feature = "embedded-host") {
+        unsafe {
+            if let Ok(tray) = FindWindowW(w!("RustShot.MVP.Window"), None) {
+                if !tray.0.is_null() {
+                    let mut process = 0;
+                    GetWindowThreadProcessId(tray, Some(&mut process));
+                    if process != 0 {
+                        let _ = AllowSetForegroundWindow(process);
+                    }
+                    let bytes = request.encode();
+                    let data = COPYDATASTRUCT {
+                        dwData: MAGIC,
+                        cbData: bytes.len() as u32,
+                        lpData: bytes.as_ptr() as *mut _,
+                    };
+                    let mut result = 0;
+                    SendMessageTimeoutW(
+                        tray,
+                        WM_COPYDATA,
+                        WPARAM(0),
+                        LPARAM(&data as *const COPYDATASTRUCT as isize),
+                        SMTO_ABORTIFHUNG,
+                        2_000,
+                        Some(&mut result),
+                    );
+                    if result == 0 {
+                        return Err(crate::tr!(
+                            "托盘未接受请求，请稍后重试",
+                            "The tray did not accept the request; try again"
+                        )
+                        .into());
+                    }
+                    return Ok(());
                 }
-                let bytes = request.encode();
-                let data = COPYDATASTRUCT {
-                    dwData: MAGIC,
-                    cbData: bytes.len() as u32,
-                    lpData: bytes.as_ptr() as *mut _,
-                };
-                let mut result = 0;
-                SendMessageTimeoutW(
-                    tray,
-                    WM_COPYDATA,
-                    WPARAM(0),
-                    LPARAM(&data as *const COPYDATASTRUCT as isize),
-                    SMTO_ABORTIFHUNG,
-                    2_000,
-                    Some(&mut result),
-                );
-                if result == 0 {
-                    return Err(crate::tr!(
-                        "托盘未接受请求，请稍后重试",
-                        "The tray did not accept the request; try again"
-                    )
-                    .into());
-                }
-                return Ok(());
             }
         }
     }
-    Command::new(std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE))
+    crate::brand::worker_command()?
         .args(request.args())
         .creation_flags(0x08000000)
         .spawn()?;

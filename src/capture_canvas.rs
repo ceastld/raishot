@@ -488,6 +488,17 @@ pub(crate) fn radius_value_pill(
 impl Render for CaptureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::text_input::trace_text_render();
+        // 在用户结束框选后只交接一次，真正开始录制仍由录屏窗口确认。
+        #[cfg(feature = "embedded-host")]
+        if self.control_selection_ready
+            && self.editor.crop.is_some()
+            && self.screenshot_output_ready()
+            && crate::embedded::take_record_intent()
+        {
+            cx.defer_in(window, |view, window, cx| {
+                view.perform(crate::capture_view::Action::Record, window, cx)
+            });
+        }
         if self.quick_action.recipe.is_some() {
             cx.defer_in(window, |view, window, cx| {
                 view.maybe_start_quick_action(window, cx)

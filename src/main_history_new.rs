@@ -38,16 +38,38 @@ fn tray_window() -> Option<windows::Win32::Foundation::HWND> {
 }
 
 fn post_tray(message: u32, parameter: usize) -> bool {
-    use windows::Win32::{
-        Foundation::{LPARAM, WPARAM},
-        UI::WindowsAndMessaging::PostMessageW,
-    };
-    tray_window().is_some_and(|window| unsafe {
-        PostMessageW(Some(window), message, WPARAM(parameter), LPARAM(0)).is_ok()
-    })
+    #[cfg(feature = "embedded-host")]
+    {
+        let action = match (message, parameter) {
+            (crate::ui::CAPTURE_MESSAGE, 0) => "--capture",
+            (crate::ui::CAPTURE_MESSAGE, 1) => "--fullscreen",
+            (crate::ui::PIN_MESSAGE, _) => "--pin-clipboard",
+            _ => return false,
+        };
+        return crate::brand::worker_command()
+            .and_then(|mut cmd| cmd.arg(action).spawn())
+            .is_ok();
+    }
+    #[cfg(not(feature = "embedded-host"))]
+    {
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            UI::WindowsAndMessaging::PostMessageW,
+        };
+        tray_window().is_some_and(|window| unsafe {
+            PostMessageW(Some(window), message, WPARAM(parameter), LPARAM(0)).is_ok()
+        })
+    }
 }
 
 fn tray_missing() -> String {
+    if cfg!(feature = "embedded-host") {
+        return crate::tr!(
+            "无法启动截图或贴图窗口",
+            "Cannot start the capture or pin window"
+        )
+        .into();
+    }
     crate::trf!(
         "{} 托盘没有运行，无法截图或贴图；请先启动它",
         "The {} tray isn't running; start it to capture or pin",
@@ -185,7 +207,7 @@ impl SettingsView {
     /// 先收起主窗口，等动画结束再请托盘开始截图。
     fn history_new_capture(&mut self, kind: Capture, window: &mut Window, cx: &mut Context<Self>) {
         self.history.tools.menu = None;
-        if tray_window().is_none() {
+        if !cfg!(feature = "embedded-host") && tray_window().is_none() {
             self.status = tray_missing();
             cx.notify();
             return;

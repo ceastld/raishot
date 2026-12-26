@@ -66,3 +66,7 @@ Windows 界面使用锁定的 `vendor/gpui`，不依赖 .NET 或 WebView 运行�
 OCR 的 ORT、模型和字典从固定官方来源后台下载，并按固定字节数与 SHA 校验，清单在 `dependencies/*.json`。运行缓存位于用户本机的 `%LOCALAPPDATA%/RaiShot/ocr`；发布包含 VC++ 运行库与 ORT，模型按需下载。
 
 便携 ZIP 由 `Tools/package.ps1` 使用已有 Release 产物打包，脚本不构建、不上传；安装包由 `installer/raishot.iss` 从同一个 ZIP 生成，安装约定见[验包与发布](releasing.md#安装包)。凭据只放仓库外配置或 CI Secret，不进入仓库、客户端或包。
+
+### 嵌入式工作进程
+
+启用 `embedded-host` 的库调用方使用自己的可执行文件，必须在初始化窗口和单实例之前处理 `embedded::WORKER_ARG`，将其后面的参数交给 `embedded::run`。每次调用只负责一次会话，图库、查看器、贴图与编辑会通过同一入口再启动当前映像。宿主管理全局快捷键、托盘、启动项和升级。录屏入口在框选结束后打开录屏控制条，仍需确认开始。默认独立程序不启用该特性。

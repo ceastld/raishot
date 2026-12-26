@@ -27,6 +27,20 @@ pub const NAME: &str = brand_name!();
 pub const RESIDENT_EXE: &str = "raishot.exe";
 pub const GPUI_EXE: &str = "raishot-gpui.exe";
 pub const CLI_EXE: &str = "raishot-cli.exe";
+
+/// 工作进程可由独立程序或同一宿主映像承载。
+pub(crate) fn worker_command() -> std::io::Result<std::process::Command> {
+    let exe = std::env::current_exe()?;
+    #[cfg(feature = "embedded-host")]
+    {
+        let mut worker = std::process::Command::new(exe);
+        worker.arg(crate::embedded::WORKER_ARG);
+        Ok(worker)
+    }
+    #[cfg(not(feature = "embedded-host"))]
+    Ok(std::process::Command::new(exe.with_file_name(GPUI_EXE)))
+}
+
 /// `%LOCALAPPDATA%` 与“图片”下的目录名。
 pub const DATA_DIR: &str = brand_name!();
 /// 当前用户 Run 项的值名。

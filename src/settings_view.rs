@@ -261,16 +261,19 @@ impl SettingsView {
                 window.set_window_title(crate::brand::NAME);
                 instance::activate(crate::gpui_capture::hwnd(window));
                 cx.new(|cx| {
-                    let native = NativeHotkeyRecorder::install(crate::gpui_capture::hwnd(window));
-                    let (hotkey_native, native_status) = match native {
-                        Ok(recorder) => (Some(recorder), String::new()),
-                        Err(error) => (
-                            None,
-                            trf!(
-                                "原生热键录制不可用：{error}",
-                                "Native hotkey recording unavailable: {error}"
+                    let (hotkey_native, native_status) = if cfg!(feature = "embedded-host") {
+                        (None, String::new())
+                    } else {
+                        match NativeHotkeyRecorder::install(crate::gpui_capture::hwnd(window)) {
+                            Ok(recorder) => (Some(recorder), String::new()),
+                            Err(error) => (
+                                None,
+                                trf!(
+                                    "原生热键录制不可用：{error}",
+                                    "Native hotkey recording unavailable: {error}"
+                                ),
                             ),
-                        ),
+                        }
                     };
                     let hotkey_focus = cx.focus_handle();
                     let blur = cx.on_blur(&hotkey_focus, window, |v: &mut Self, _, cx| {
@@ -845,6 +848,9 @@ impl SettingsView {
                 .child(MainPage::Settings.title()),
         );
         for tab in SettingsTab::ALL {
+            if cfg!(feature = "embedded-host") && tab == SettingsTab::Hotkeys {
+                continue;
+            }
             let selected = self.page == MainPage::Settings && self.tab == tab;
             tabs = tabs.child(
                 nav_item(
@@ -983,7 +989,7 @@ impl SettingsView {
                 let stacked = width < 640.;
                 let theme = self.theme_row(stacked, cx);
                 let language = self.language_row(stacked, cx);
-                let startup = self.autostart_row(cx);
+                let embedded = cfg!(feature = "embedded-host");
                 let history = self.toggle_row(
                     "settings-history",
                     tr!("保留截图历史", "Keep capture history"),
@@ -996,11 +1002,14 @@ impl SettingsView {
                         widgets::section(tr!("外观", "Appearance"), palette)
                             .child(widgets::card(surface, [theme, language])),
                     )
-                    .child(
+                    .child(if embedded {
+                        widgets::section(tr!("截图历史", "Capture history"), palette)
+                            .child(widgets::card(surface, [history]))
+                    } else {
                         widgets::section(tr!("启动与历史", "Startup and history"), palette)
-                            .child(widgets::card(surface, [startup, history])),
-                    )
-                    .child(self.update_settings(cx))
+                            .child(widgets::card(surface, [self.autostart_row(cx), history]))
+                    })
+                    .when(!embedded, |column| column.child(self.update_settings(cx)))
             }
             SettingsTab::Capture => {
                 let preferences = &self.preferences;
@@ -1286,7 +1295,9 @@ impl Render for SettingsView {
             }
             _ => (None, 0.),
         };
-        let update_button = self.update_title_button(cx);
+        let update_button = (!cfg!(feature = "embedded-host"))
+            .then(|| self.update_title_button(cx))
+            .flatten();
         let header_action_width = match (&header_action, &update_button) {
             (_, None) => header_action_width,
             (None, Some(_)) => 32.,

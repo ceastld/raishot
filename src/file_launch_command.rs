@@ -137,8 +137,11 @@ fn parse(args: &[String]) -> Result<Option<Launch>> {
 }
 
 impl Launch {
+    #[cfg(test)]
     fn worker_command(&self, worker: PathBuf) -> Command {
-        let mut command = Command::new(worker);
+        self.configure_worker(Command::new(worker))
+    }
+    fn configure_worker(&self, mut command: Command) -> Command {
         let at = match self {
             Self::PinFile { path, at } => {
                 command.arg("--pin-file").arg(path);
@@ -223,9 +226,9 @@ pub(crate) fn choose_image() -> Result<()> {
 
 fn open_file_viewer(launch: Launch) -> Result<()> {
     use std::os::windows::process::CommandExt;
-    let worker = std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE);
+    let worker = crate::brand::worker_command()?;
     let child = launch
-        .worker_command(worker)
+        .configure_worker(worker)
         .creation_flags(0x08000000)
         .spawn()?;
     unsafe {
@@ -245,8 +248,8 @@ pub(crate) fn execute_cli(args: &[String]) -> Result<bool> {
         return Ok(false);
     };
     launch.validate_file()?;
-    let worker = std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE);
-    let status = launch.worker_command(worker).status()?;
+    let worker = crate::brand::worker_command()?;
+    let status = launch.configure_worker(worker).status()?;
     if !status.success() {
         return Err(tr!(
             "文件查看、编辑或贴图工作进程失败",

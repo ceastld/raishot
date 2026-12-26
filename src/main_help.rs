@@ -23,7 +23,10 @@ impl SettingsView {
         );
         let columns = if width >= TWO_COLUMN_WIDTH { 2 } else { 1 };
         let mut page = div().w_full().flex_shrink_0().flex().flex_col().gap_6();
-        for section in sections {
+        for section in sections
+            .into_iter()
+            .skip(usize::from(cfg!(feature = "embedded-host")))
+        {
             let groups = section
                 .groups
                 .iter()

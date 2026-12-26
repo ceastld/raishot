@@ -51,7 +51,7 @@ impl UpdateSettings {
     }
 
     pub(super) fn refresh(&mut self) {
-        if self.running() {
+        if cfg!(feature = "embedded-host") || self.running() {
             return;
         }
         if let Some(version) = update_check::cached_release() {
