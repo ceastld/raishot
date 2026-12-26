@@ -27,6 +27,7 @@ pub(super) enum MenuOrigin {
     Bar,
     /// 顶栏“新建 ▾”，不是工具菜单，但与它共用同一个展开状态，两者不会同时打开。
     New,
+    View,
 }
 
 /// 工具先行：先选工具，再到图库里勾选来源。取消时恢复进入前的选区。
@@ -221,6 +222,60 @@ pub(super) fn action_button(
             button.child(toolbar_icons::action(icon, color).size(px(16.)))
         })
         .child(label.into())
+}
+
+pub(super) enum MenuStyle {
+    Standard,
+    Primary,
+    Plain,
+    Icon,
+}
+pub(super) fn menu_trigger(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    label: &'static str,
+    open: bool,
+    style: MenuStyle,
+    cx: &Context<SettingsView>,
+) -> Stateful<Div> {
+    let palette = crate::theme::palette(cx);
+    let surface = widgets::surface(cx);
+    let (button, tint) = match style {
+        MenuStyle::Icon => {
+            return widgets::icon_button(id, icon, true, palette).tooltip(widgets::hint(label))
+        }
+        MenuStyle::Standard => (
+            action_button(id, Some(icon), label, false, palette, surface),
+            palette.muted,
+        ),
+        MenuStyle::Primary => (
+            action_button(id, None, label, true, palette, surface),
+            surface.on_accent,
+        ),
+        MenuStyle::Plain => (
+            div()
+                .id(id)
+                .h(px(32.))
+                .px(px(8.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(5.))
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(13.))
+                .whitespace_nowrap()
+                .text_color(rgb(palette.foreground))
+                .when(open, |s| s.bg(rgb(palette.hover)))
+                .hover(move |style| style.bg(rgb(palette.hover)))
+                .child(label),
+            palette.muted,
+        ),
+    };
+    button.child(
+        toolbar_icons::action(if open { Icon::ChevronUp } else { Icon::Chevron }, tint)
+            .size(px(12.)),
+    )
 }
 
 impl SettingsView {
@@ -709,9 +764,12 @@ impl SettingsView {
     }
 
     /// “工具 ▾”按钮连同展开后的菜单；菜单外按下即关闭。
-    pub(super) fn history_tools_trigger(&self, origin: MenuOrigin, cx: &mut Context<Self>) -> Div {
-        let palette = crate::theme::palette(cx);
-        let surface = widgets::surface(cx);
+    pub(super) fn history_tools_trigger(
+        &self,
+        origin: MenuOrigin,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let label = if origin == MenuOrigin::Toolbar
             || tool_registry::recommended(self.history_selection()).is_empty()
         {
@@ -720,20 +778,19 @@ impl SettingsView {
             crate::tr!("更多工具", "More tools")
         };
         let open = self.history.tools.menu == Some(origin);
-        let button = action_button(
+        let button = menu_trigger(
             SharedString::from(format!("history-tools-{origin:?}")),
-            Some(Icon::Apps),
+            Icon::Apps,
             label,
-            false,
-            palette,
-            surface,
-        )
-        .child(
-            toolbar_icons::action(
-                if open { Icon::ChevronUp } else { Icon::Chevron },
-                palette.muted,
-            )
-            .size(px(12.)),
+            open,
+            if compact {
+                MenuStyle::Icon
+            } else if self.is_panel() && origin == MenuOrigin::Toolbar {
+                MenuStyle::Plain
+            } else {
+                MenuStyle::Standard
+            },
+            cx,
         )
         .when(origin == MenuOrigin::Detail, |button| button.w_full())
         .on_click(cx.listener(move |view, _, _, cx| {
@@ -757,7 +814,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Div {
         let (corner, offset, holder) = match origin {
-            MenuOrigin::Toolbar | MenuOrigin::New => {
+            MenuOrigin::Toolbar | MenuOrigin::New | MenuOrigin::View => {
                 (Corner::TopRight, 4., div().absolute().right_0().bottom_0())
             }
             MenuOrigin::Detail => (Corner::TopLeft, 4., div().absolute().left_0().bottom_0()),
@@ -849,19 +906,23 @@ impl SettingsView {
                 .on_click(cx.listener(move |view, _, _, cx| view.history_tool(tool, cx))),
             );
         }
-        menu.child(separator()).child(
-            item(
-                "history-tool-open-video".into(),
-                Icon::Video,
-                crate::tr!("打开视频文件…", "Open video file…"),
-                String::new(),
-                true,
-            )
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.history.tools.menu = None;
-                view.choose_media_popup(true, cx);
-            })),
+        menu.child(separator())
+            .child(self.history_open_video_item(cx))
+    }
+
+    pub(super) fn history_open_video_item(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        menu_item(
+            "history-tool-open-video".into(),
+            Icon::Video,
+            crate::tr!("打开视频文件…", "Open video file…"),
+            String::new(),
+            true,
+            crate::theme::palette(cx),
         )
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.history.tools.menu = None;
+            view.choose_media_popup(true, cx);
+        }))
     }
 
     /// 选择模式横幅：说清楚要选什么、已选几项，Enter 开始、Esc 取消。
@@ -1030,7 +1091,7 @@ impl SettingsView {
             );
         }
         Some(
-            bar.child(self.history_tools_trigger(MenuOrigin::Bar, cx))
+            bar.child(self.history_tools_trigger(MenuOrigin::Bar, false, cx))
                 .child(div().w(px(1.)).h(px(20.)).mx_1().bg(rgb(surface.line)))
                 .child(
                     widgets::icon_button("history-bar-delete", Icon::Trash, true, palette)

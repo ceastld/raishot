@@ -43,12 +43,18 @@ fn action_key(target: HotkeyTarget) -> &'static str {
     }
 }
 
-const PAGES: [&str; 5] = ["gallery", "pins", "general", "help", "quick-actions"];
+const PAGES: [&str; 6] = [
+    "gallery",
+    "pins",
+    "general",
+    "help",
+    "quick-actions",
+    "settings",
+];
 
 fn canonical_page(name: &str) -> &str {
     match name {
         "history" => "gallery",
-        "settings" => "general",
         _ => name,
     }
 }
@@ -336,7 +342,7 @@ mod tests {
         }
         assert_eq!(names.len(), 13);
         assert_eq!(canonical_page("history"), "gallery");
-        assert_eq!(canonical_page("settings"), "general");
+        assert_eq!(canonical_page("settings"), "settings");
         assert_eq!(canonical_page("pins"), "pins");
         assert_ne!(crate::brand::RESIDENT_CLASS_NAME, "RustShot.MVP.Window");
         assert!(request_page("not-a-page").is_err());

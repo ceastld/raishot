@@ -1,7 +1,15 @@
 //! 从托盘按需启动图片、剪贴板和关闭恢复，待机进程不加载 GPUI。
-use crate::{capture::Image, pin_view::PinView, Result};
+use crate::{
+    capture::Image,
+    pin_view::{initial_pin_geometry, PinView},
+    Result,
+};
 use gpui::{App, Application};
 use std::{cell::RefCell, rc::Rc};
+#[cfg(test)]
+#[path = "pin_initial_position_tests.rs"]
+mod initial_position_tests;
+
 fn decode(bytes: &[u8]) -> Result<Image> {
     let fail = |error: &dyn std::fmt::Display| -> Box<dyn std::error::Error> {
         trf!(
@@ -93,29 +101,88 @@ fn local_image_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
     ready(&resolved).then_some(resolved)
 }
 
-/// 按剪贴板落点再贴图：原位倍率 1 保持导出像素位置与自然尺寸；
-/// 复制时缩小显示的贴图按原倍率回到原处；长截图与直接贴图同一落点规则。
+/// 指针只选择显示器，不作为新贴图的左上角。这里和窗口首帧都用物理像素。
+pub(crate) fn fresh_origin(
+    image: (u32, u32),
+    work: crate::pin_model::Placement,
+    requested: Option<(i32, i32)>,
+) -> (i32, i32) {
+    fitted_placement(image, 1., work, requested).0
+}
+
+fn fitted_placement(
+    image: (u32, u32),
+    scale: f32,
+    work: crate::pin_model::Placement,
+    requested: Option<(i32, i32)>,
+) -> ((i32, i32), f32) {
+    let scale = scale.min(crate::pin_model::fit(image, work));
+    let (_, zoom, (width, height)) = initial_pin_geometry(image, scale, work, false, None);
+    let axis = |start: i32, span: u32, extent: u32, position: Option<i32>| {
+        let room = span.saturating_sub(extent).min(i32::MAX as u32) as i32;
+        position.map_or_else(
+            || start.saturating_add(room / 2),
+            |p| p.clamp(start, start.saturating_add(room)),
+        )
+    };
+    let origin = (
+        axis(work.x, work.width, width, requested.map(|p| p.0)),
+        axis(work.y, work.height, height, requested.map(|p| p.1)),
+    );
+    (origin, zoom)
+}
+
+/// 允许记录跨屏；只有与所有现有显示器都无交集时才放弃原位置。
+fn on_desktop((x, y): (i32, i32), (width, height): (u32, u32)) -> bool {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL},
+    };
+    let bounds = RECT {
+        left: x,
+        top: y,
+        right: x.saturating_add(width.min(i32::MAX as u32) as i32),
+        bottom: y.saturating_add(height.min(i32::MAX as u32) as i32),
+    };
+    !unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+/// 按首帧尺寸判断落点是否仍在屏幕上。原位截图尽量保持自然尺寸，缩小的贴图
+/// 沿用复制时的倍率，长截图与直接贴图共用落点规则。
 fn open_placed(
     image: Image,
     placement: crate::export::ClipboardPlacement,
+    anchor: (i32, i32),
     cx: &mut App,
 ) -> Result<()> {
     use crate::export::ClipboardPlacement;
+    let dimensions = (image.width, image.height);
     match placement {
-        ClipboardPlacement::Exact { origin, scale } if scale >= 0.999 => {
-            PinView::open_copied_capture(image, origin, cx).map(|_| ())
-        }
         ClipboardPlacement::Exact { origin, scale } => {
+            let exact = scale >= 0.999;
+            let work = crate::pin_native::work_area(origin);
+            let (_, _, displayed) = initial_pin_geometry(dimensions, scale, work, exact, None);
+            let (origin, zoom) = if !on_desktop(origin, displayed) {
+                let target = crate::pin_native::work_area(anchor);
+                fitted_placement(dimensions, scale, target, None)
+            } else if exact {
+                return PinView::open_copied_capture(image, origin, cx).map(|_| ());
+            } else {
+                (origin, scale)
+            };
             let state = crate::pin_model::PinState {
-                zoom: scale,
+                zoom,
                 shadow_enabled: false,
                 ..Default::default()
             };
             PinView::open_state(image, origin, state, cx).map(|_| ())
         }
-        ClipboardPlacement::Scroll { .. } => {
-            let origin =
-                crate::long_output::pin_origin((image.width, image.height), Some(placement));
+        ClipboardPlacement::Scroll { region, .. } => {
+            let origin = if on_desktop((region.left, region.top), (region.width, region.height)) {
+                crate::long_output::pin_origin(dimensions, Some(placement))
+            } else {
+                fresh_origin(dimensions, crate::pin_native::work_area(anchor), None)
+            };
             PinView::open(image, origin, cx)
         }
     }
@@ -188,7 +255,7 @@ pub(crate) fn open_editing(image: Image, origin: (i32, i32), cx: &mut App) -> Re
     Ok(())
 }
 
-/// 以鼠标位置为贴图原点打开编辑，与“贴出”落点一致。
+/// 编辑器仍以鼠标位置为窗口原点。
 pub(crate) fn open_editing_at_cursor(image: Image, cx: &mut App) -> Result<()> {
     let mut cursor = windows::Win32::Foundation::POINT::default();
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) }?;
@@ -273,7 +340,10 @@ fn run_with(
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor);
             }
-            let origin = requested_origin.unwrap_or((cursor.x, cursor.y));
+            let anchor = requested_origin.unwrap_or((cursor.x, cursor.y));
+            let place_new = move |size| {
+                fresh_origin(size, crate::pin_native::work_area(anchor), requested_origin)
+            };
             if crate::smoke_tests::ENABLED && mode == "--pin-smoke" {
                 *errors.borrow_mut() = Some("贴图专项未完成全部步骤".into());
                 if matches!(
@@ -377,8 +447,9 @@ fn run_with(
                                 .await?;
                             cx.update(|cx| {
                                 if editing {
-                                    open_editing(image, origin, cx)
+                                    open_editing(image, anchor, cx)
                                 } else {
+                                    let origin = place_new((image.width, image.height));
                                     PinView::open(image, origin, cx)
                                 }
                             })
@@ -405,10 +476,14 @@ fn run_with(
                             ClipboardPin::Image(image, Some(placement))
                                 if requested_origin.is_none() =>
                             {
-                                open_placed(image, placement, cx)?;
+                                open_placed(image, placement, anchor, cx)?;
                             }
-                            ClipboardPin::Image(image, _) => PinView::open(image, origin, cx)?,
+                            ClipboardPin::Image(image, _) => {
+                                let origin = place_new((image.width, image.height));
+                                PinView::open(image, origin, cx)?;
+                            }
                             ClipboardPin::Text(source) => {
+                                let origin = place_new(source.size);
                                 PinView::open_text_source(source, origin, cx)?;
                             }
                         }

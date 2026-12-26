@@ -133,7 +133,8 @@ fn closed_pin_geometry(
     }
     Ok((window.sizing, zoom, window.placement))
 }
-fn initial_pin_geometry(
+/// 首帧和剪贴板落点检查共用同一组物理像素尺寸，包含 GPU 上限和最小窗口限制。
+pub(crate) fn initial_pin_geometry(
     image: (u32, u32),
     requested_zoom: f32,
     work: Placement,
@@ -372,34 +373,14 @@ impl PinView {
         origin: (i32, i32),
         cx: &mut App,
     ) -> Result<WindowHandle<Self>> {
-        let bounds = windows::Win32::Foundation::RECT {
-            left: origin.0,
-            top: origin.1,
-            right: origin
-                .0
-                .saturating_add(image.width.min(i32::MAX as u32) as i32),
-            bottom: origin
-                .1
-                .saturating_add(image.height.min(i32::MAX as u32) as i32),
-        };
-        let visible = !unsafe {
-            windows::Win32::Graphics::Gdi::MonitorFromRect(
-                &bounds,
-                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL,
-            )
-        }
-        .is_invalid();
+        // 入口已排除完全离开虚拟桌面的记录。
         let state = PinState {
-            zoom: if visible {
-                1.
-            } else {
-                pin_model::fit((image.width, image.height), native::work_area(origin))
-            },
+            zoom: 1.,
             // 截图外观已烘焙，不能再给透明外沿加一层矩形窗口阴影。
             shadow_enabled: false,
             ..Default::default()
         };
-        Self::open_state_with_completion(image.into(), origin, state, None, visible, None, cx)
+        Self::open_state_with_completion(image.into(), origin, state, None, true, None, cx)
     }
     pub(crate) fn open_with_history(image: Image, origin: (i32, i32), cx: &mut App) -> Result<()> {
         Self::open_with_history_window(image, origin, cx).map(|_| ())

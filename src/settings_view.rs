@@ -1598,8 +1598,8 @@ impl Render for SettingsView {
                     .h_full()
                     .flex()
                     .flex_col()
-                    // 页标题和品牌对齐，右侧操作避开原生窗口按钮。
-                    .child(
+                    // 融合图库由侧栏标明当前页，直接从单行筛选栏开始。
+                    .when(!(embedded && self.page == MainPage::History), |body| body.child(
                         div()
                             .relative()
                             .flex_shrink_0()
@@ -1653,7 +1653,7 @@ impl Render for SettingsView {
                                     ))
                                     .child(titlebar::caption_buttons(band, window, cx))
                             }),
-                    )
+                    ))
                     .child(
                         div()
                             .relative()

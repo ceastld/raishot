@@ -44,7 +44,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--ocr" => crate::run_gpui_quick(false, false, false, ocr_recipe()?),
             "--history" => crate::embedded_resident::request_page("gallery").map_err(Into::into),
-            "--settings" => crate::embedded_resident::request_page("general").map_err(Into::into),
+            "--settings" => crate::embedded_resident::request_page("settings").map_err(Into::into),
             "--pin-workspace" => crate::embedded_resident::request_page("pins").map_err(Into::into),
             "--pin-file" | "--pin-restore" | "--pin-session-restore" => crate::run_pin(action),
             _ => Err("未知截图操作".into()),

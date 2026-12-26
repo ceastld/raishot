@@ -2,6 +2,8 @@
 //! 模型与动作在 `library`；这里只管筛选、布局、选择、详情和可撤销删除，工具层在 `tools`。
 #[path = "main_history_external.rs"]
 mod external;
+#[path = "main_history_header.rs"]
+mod header;
 #[path = "main_history_new.rs"]
 mod new;
 #[path = "main_history_recovery.rs"]
@@ -100,11 +102,7 @@ impl HistoryPage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let search = cx.new(|cx| {
             if cfg!(feature = "embedded-host") {
-                TextField::new_settings(
-                    String::new(),
-                    crate::i18n::Text("搜索图库", "Search library"),
-                    cx,
-                )
+                TextField::new_settings(String::new(), crate::i18n::Text("搜索图库", "Search"), cx)
             } else {
                 TextField::new(
                     String::new(),
@@ -952,103 +950,8 @@ impl SettingsView {
             full_width
         };
 
-        let compact = self.is_panel() && grid_width < 530.;
-        let mut segments = widgets::segmented(surface).when(compact, |row| row.flex_wrap());
-        for filter in Filter::ALL {
-            let count = self
-                .history
-                .items
-                .iter()
-                .filter(|item| {
-                    filter.accepts(item) && !self.history.pending.iter().any(|p| p.key == item.key)
-                })
-                .count();
-            segments = segments.child(
-                widgets::segment(
-                    SharedString::from(format!("history-filter-{filter:?}")),
-                    format!("{} {count}", filter.title()),
-                    self.history.filter == filter,
-                    palette,
-                    surface,
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.history.filter = filter;
-                    view.history_preview_tick(true, cx);
-                    cx.notify();
-                })),
-            );
-        }
-        // 窄窗口放不下一行时，右侧这组整体换到第二行靠右，不压到详情栏上。
-        let actions = div()
-            .ml_auto()
-            .flex()
-            .items_center()
-            .gap_3()
-            .when(compact, |row| row.w_full().gap_2().flex_wrap())
-            .when(self.history.filter == Filter::Recordings, |bar| {
-                bar.child(
-                    widgets::button(
-                        "history-recording-folder",
-                        crate::tr!("打开录屏目录", "Open recording folder"),
-                        ButtonKind::Secondary,
-                        palette,
-                        surface,
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        let folder = crate::recording::library_dir();
-                        if let Err(error) = recordings::open(&folder, OpenAction::Folder) {
-                            view.status = crate::trf!(
-                                "无法打开录屏目录：{error}",
-                                "Cannot open the folder: {error}"
-                            );
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
-            .child(
-                div()
-                    .w(px(220.))
-                    .flex_shrink_0()
-                    .when(compact, |row| row.flex_1().min_w(px(114.)))
-                    .child(self.history.search.clone()),
-            )
-            .child(
-                widgets::icon_button(
-                    "history-refresh",
-                    Icon::Refresh,
-                    !self.history.loading,
-                    palette,
-                )
-                .on_click(cx.listener(|view, _, _, cx| view.history_refresh(cx))),
-            )
-            .child(self.history_new_trigger(cx))
-            .child(self.history_tools_trigger(tools::MenuOrigin::Toolbar, cx))
-            .when(detail_fits || self.is_panel(), |bar| {
-                bar.child(
-                    widgets::icon_button("history-detail-toggle", Icon::Sliders, true, palette)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if detail_fits {
-                                view.history.detail = !view.history.detail;
-                            } else {
-                                view.history.detail_drawer = true;
-                                window.focus(&view.history.focus);
-                            }
-                            view.history_preview_tick(true, cx);
-                            cx.notify();
-                        })),
-                )
-            });
-        let toolbar = div()
-            .flex_shrink_0()
-            .px(px(inset))
-            .pb_3()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_3()
-            .child(segments)
-            .child(actions);
+        let embedded = self.is_panel();
+        let toolbar = self.history_header(viewport - 2. * inset, inset, detail_fits, window, cx);
 
         let mut notices: Vec<AnyElement> = Vec::new();
         notices.extend(self.history_pick_banner(cx));
@@ -1111,7 +1014,12 @@ impl SettingsView {
 
         let grid = self.history_grid(&visible, grid_width, inset, cx);
         let tools = (self.panel_route("tools") && self.history.tools.pick.is_none())
-            .then(|| self.history_tools_palette(grid_width, inset, cx));
+            .then(|| self.history_tools_palette(full_width, inset, cx));
+        let (wide_toolbar, local_toolbar) = if embedded {
+            (Some(toolbar), None)
+        } else {
+            (None, Some(toolbar))
+        };
         let mut left = div()
             .relative()
             .flex_1()
@@ -1119,8 +1027,7 @@ impl SettingsView {
             .h_full()
             .flex()
             .flex_col()
-            .children(tools)
-            .child(toolbar)
+            .children(local_toolbar)
             .children(
                 notices
                     .into_iter()
@@ -1198,9 +1105,20 @@ impl SettingsView {
             .overflow_hidden()
             .track_focus(&self.history.focus)
             .on_key_down(cx.listener(Self::history_key))
-            .child(left)
-            .when(detail, |root| {
-                root.child(self.history_detail(preview_selection.is_some(), cx))
+            .map(|root| {
+                let detail = detail.then(|| self.history_detail(preview_selection.is_some(), cx));
+                if let Some(toolbar) = wide_toolbar {
+                    root.flex_col().child(toolbar).children(tools).child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .flex()
+                            .child(left)
+                            .children(detail),
+                    )
+                } else {
+                    root.child(left).children(detail)
+                }
             })
             .when(drawer, |root| {
                 root.child(
@@ -1834,7 +1752,8 @@ impl SettingsView {
             }
         }
         if tools::is_image(item) || tools::is_recording(item) {
-            actions = actions.child(self.history_tools_trigger(tools::MenuOrigin::Detail, cx));
+            actions =
+                actions.child(self.history_tools_trigger(tools::MenuOrigin::Detail, false, cx));
         }
         if item.can_delete() {
             let label = if matches!(item.source, Source::Recording(_)) {

@@ -2090,7 +2090,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                     #[cfg(feature = "embedded-host")]
                     if matches!(parameter & 0xf, 4 | 8) {
                         crate::embedded_resident::open_page(if parameter & 8 != 0 {
-                            "general"
+                            "settings"
                         } else {
                             "gallery"
                         });

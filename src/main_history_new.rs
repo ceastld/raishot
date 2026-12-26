@@ -1,10 +1,10 @@
 //! 图库顶栏“新建 ▾”：往图库里添内容的入口——截图、录屏、剪贴板贴图、生成二维码、加入图片文件；
 //! 和“工具 ▾”（对已选内容的动作）分开。截图与贴图由托盘常驻进程执行，主窗口只发请求。
 use super::{
-    tools::{action_button, menu_item, menu_panel, menu_separator, MenuOrigin},
+    tools::{menu_item, menu_panel, menu_separator, menu_trigger, MenuOrigin, MenuStyle},
     widgets, SettingsView,
 };
-use crate::toolbar_icons::{self, Icon};
+use crate::toolbar_icons::Icon;
 use gpui::{div, prelude::*, px, rgb, Context, Div, SharedString, Window};
 #[cfg(not(feature = "embedded-host"))]
 use std::time::Duration;
@@ -60,24 +60,21 @@ fn tray_missing() -> String {
 
 impl SettingsView {
     /// “新建 ▾”按钮连同菜单；和“工具”共用展开状态与菜单外框。
-    pub(super) fn history_new_trigger(&self, cx: &mut Context<Self>) -> Div {
-        let palette = crate::theme::palette(cx);
-        let surface = widgets::surface(cx);
+    pub(super) fn history_new_trigger(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let open = self.history.tools.menu == Some(MenuOrigin::New);
-        let button = action_button(
+        let button = menu_trigger(
             "history-new",
-            Some(Icon::Capture),
+            Icon::Capture,
             crate::tr!("新建", "New"),
-            false,
-            palette,
-            surface,
-        )
-        .child(
-            toolbar_icons::action(
-                if open { Icon::ChevronUp } else { Icon::Chevron },
-                palette.muted,
-            )
-            .size(px(12.)),
+            open,
+            if compact {
+                MenuStyle::Icon
+            } else if self.is_panel() {
+                MenuStyle::Primary
+            } else {
+                MenuStyle::Standard
+            },
+            cx,
         )
         .on_click(cx.listener(|view, _, _, cx| {
             view.history.tools.menu = if view.history.tools.menu == Some(MenuOrigin::New) {

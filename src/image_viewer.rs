@@ -2217,7 +2217,13 @@ impl ImageViewer {
                             Ok(())
                         })
                         .map_err(|error| error.to_string()),
-                    (SnapshotTarget::Pin { origin }, SnapshotOutput::Image(image)) => {
+                    (SnapshotTarget::Pin { origin: anchor }, SnapshotOutput::Image(image)) => {
+                        // 按点击时的指针位置选屏，快照生成后再按实际尺寸居中。
+                        let origin = crate::pin_app::fresh_origin(
+                            (image.width, image.height),
+                            crate::pin_native::work_area(anchor),
+                            None,
+                        );
                         crate::pin_view::PinView::open(image, origin, cx)
                             .map_err(|error| error.to_string())
                     }
