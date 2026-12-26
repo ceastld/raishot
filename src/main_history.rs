@@ -99,11 +99,18 @@ impl HistoryPage {
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let search = cx.new(|cx| {
-            let placeholder = crate::i18n::Text("搜索标题、日期、尺寸", "Search title, date, size");
             if cfg!(feature = "embedded-host") {
-                TextField::new_settings(String::new(), placeholder, cx)
+                TextField::new_settings(
+                    String::new(),
+                    crate::i18n::Text("搜索图库", "Search library"),
+                    cx,
+                )
             } else {
-                TextField::new(String::new(), placeholder.get(), cx)
+                TextField::new(
+                    String::new(),
+                    crate::tr!("搜索标题、日期、尺寸", "Search title, date, size"),
+                    cx,
+                )
             }
         });
         search.update(cx, |field, cx| {

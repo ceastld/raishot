@@ -337,6 +337,17 @@ impl SettingsView {
             }
             self.status.clear();
             self.history.dismiss_transients();
+            if matches!(route.page, MainPage::Settings | MainPage::Help) {
+                // 宿主切页时标题和分类栏会重新排版，首帧布局后将新页正文对齐页首。
+                self.general_scroll = ScrollHandle::new();
+                let scroll = self.general_scroll.clone();
+                window.on_next_frame(move |window, _| {
+                    if scroll.offset().y != px(0.) {
+                        scroll.set_offset(gpui::point(px(0.), px(0.)));
+                        window.refresh();
+                    }
+                });
+            }
             if let Some(tab) = route.tab {
                 self.switch_tab(tab, window, cx);
             } else {
@@ -1458,7 +1469,8 @@ impl Render for SettingsView {
                 .size_full()
                 .overflow_y_scroll()
                 .when(
-                    self.page == MainPage::Settings && self.tab == SettingsTab::General,
+                    (embedded && !self.panel_route("quick-actions"))
+                        || (self.page == MainPage::Settings && self.tab == SettingsTab::General),
                     |body| body.track_scroll(&self.general_scroll),
                 )
                 .px(px(inset))

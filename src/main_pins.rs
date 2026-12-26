@@ -923,7 +923,7 @@ impl SettingsView {
             })
             .map(|pin| pin.id.clone())
             .collect();
-        root.child(self.pins_tabs(&workspace, idle, cx))
+        root.child(self.pins_tabs(&workspace, idle, width, cx))
             .child(self.pins_map(&current, width, cx))
             .child(
                 div()
@@ -954,13 +954,16 @@ impl SettingsView {
         &self,
         workspace: &Workspace,
         idle: Vec<String>,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
+        let compact = self.is_panel() && width < 650.;
         let mut row = div()
             .flex_shrink_0()
             .flex()
+            .when(self.is_panel(), |row| row.flex_wrap())
             .items_center()
             .gap_1()
             .border_b_1()
@@ -1012,6 +1015,8 @@ impl SettingsView {
                 );
             tab = if renaming {
                 tab.child(div().w(px(140.)).child(self.pins.rename_field.clone()))
+            } else if self.is_panel() {
+                tab.child(div().max_w(px(144.)).text_ellipsis().child(name.clone()))
             } else {
                 tab.child(name.clone())
             };
@@ -1083,6 +1088,10 @@ impl SettingsView {
                 })),
             );
         }
+        let hint = crate::tr!(
+            "单击切换屏幕上的分组 · 双击改名 · 拖动排序或把贴图拖进来",
+            "Click to switch · double-click to rename · drag to reorder or drop pins"
+        );
         row.child(
             div()
                 .id("pins-group-new")
@@ -1103,15 +1112,24 @@ impl SettingsView {
                 .tooltip(tip(crate::tr!("新建分组", "New group")))
                 .on_click(cx.listener(|view, _, window, cx| view.pins_new_group(window, cx))),
         )
-        .child(div().flex_1())
         .child(
             div()
+                .id("pins-group-hint")
+                .flex_1()
+                .min_w(px(0.))
+                .text_right()
+                .text_ellipsis()
                 .text_size(px(12.))
                 .text_color(rgb(palette.muted))
-                .child(crate::tr!(
-                    "单击切换屏幕上的分组 · 双击改名 · 拖动排序或把贴图拖进来",
-                    "Click to switch · double-click to rename · drag to reorder or drop pins"
-                )),
+                .child(if compact {
+                    crate::tr!(
+                        "双击改名 · 拖动排序",
+                        "Double-click to rename · drag to sort"
+                    )
+                } else {
+                    hint
+                })
+                .tooltip(tip(hint)),
         )
         .when(!idle.is_empty(), |row| {
             let count = idle.len();
@@ -1130,6 +1148,16 @@ impl SettingsView {
             )
         })
         .into_any_element()
+    }
+
+    /// 屏幕布局与拖动反算使用同一块画布，为下方的说明留出空间。
+    fn pins_map_fit(&self, bounds: Rect, width: f32) -> MapFit {
+        let height = if self.is_panel() {
+            MAP_HEIGHT - 20.
+        } else {
+            MAP_HEIGHT
+        };
+        fit(bounds, width, height, MAP_PAD)
     }
 
     fn pins_map(&self, current: &[&PinEntry], width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1172,7 +1200,7 @@ impl SettingsView {
         let Some(bounds) = union(&self.pins.monitors) else {
             return map.into_any_element();
         };
-        let fit = fit(bounds, width, MAP_HEIGHT, MAP_PAD);
+        let fit = self.pins_map_fit(bounds, width);
         for (index, monitor) in self.pins.monitors.iter().enumerate() {
             let b = monitor.bounds;
             map = map.child(
@@ -1328,7 +1356,7 @@ impl SettingsView {
         let Some(bounds) = union(&self.pins.monitors) else {
             return;
         };
-        let scale = fit(bounds, width, MAP_HEIGHT, MAP_PAD).scale;
+        let scale = self.pins_map_fit(bounds, width).scale;
         let x = drag.rect.x + (drag.delta.0 / scale).round() as i32;
         let y = drag.rect.y + (drag.delta.1 / scale).round() as i32;
         if drag.hwnd != 0 {
@@ -1348,6 +1376,32 @@ impl SettingsView {
             .flex_col()
             .gap_1();
         if current.is_empty() {
+            if self.is_panel() {
+                return list
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px_2()
+                            .pt_2()
+                            .text_center()
+                            .text_size(px(13.))
+                            .text_color(rgb(palette.foreground))
+                            .child(crate::tr!("本组暂无贴图", "No pins in this group"))
+                            .child(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(palette.muted))
+                                    .child(crate::tr!(
+                                        "截图时按中键贴出，或将贴图拖到分组上。",
+                                        "Middle-click a capture to pin it, or drag a pin onto this tab."
+                                    )),
+                            ),
+                    )
+                    .into_any_element();
+            }
             return list
                 .child(
                     div()
@@ -1760,7 +1814,11 @@ impl SettingsView {
                     .text_size(px(12.))
                     .text_color(rgb(palette.accent))
                     .hover(move |style| style.bg(rgb(palette.hover)))
-                    .child(crate::tr!("在历史中查看全部", "See all in History"))
+                    .child(if self.is_panel() {
+                        crate::tr!("查看全部", "View all")
+                    } else {
+                        crate::tr!("在历史中查看全部", "See all in History")
+                    })
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.history_show_pins();
                         view.show_page(super::MainPage::History, cx);
