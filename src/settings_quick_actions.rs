@@ -96,6 +96,16 @@ impl QuickActionSettings {
     pub(crate) fn editing(&self) -> bool {
         self.draft.is_some()
     }
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn enter_shortcuts(&mut self, cx: &gpui::App) {
+        // 已修改的内容仍由离开检查保护。未改动的编辑器不能在后台保留旧键位。
+        if !self.has_changes(cx) {
+            self.draft = None;
+            self.picker = None;
+            self.reload();
+        }
+    }
+
     pub(crate) fn reload(&mut self) {
         self.store = QuickActionStore::load();
     }
@@ -167,6 +177,17 @@ fn merge_action(
     original_id: Option<&str>,
     action: QuickAction,
 ) -> std::result::Result<QuickActionStore, ActionError> {
+    #[cfg(feature = "embedded-host")]
+    let action = {
+        let mut action = action;
+        // 动作编辑页只拥有名称与步骤，保留键位页及列表最近保存的状态。
+        if let Some(previous) = original_id.and_then(|id| latest.find(id)) {
+            action.hotkey = previous.hotkey;
+            action.enabled = previous.enabled;
+            action.in_tray = previous.in_tray;
+        }
+        action
+    };
     action.validate()?;
     if latest.find(&action.id).is_some() && original_id != Some(action.id.as_str()) {
         return Err(ActionError::DuplicateId(action.id));
@@ -346,6 +367,13 @@ impl SettingsView {
         let mut store = QuickActionStore::load();
         if let Some(default) = builtin_action(id) {
             if let Some(action) = store.find_mut(id) {
+                #[cfg(feature = "embedded-host")]
+                let default = QuickAction {
+                    hotkey: action.hotkey,
+                    enabled: action.enabled,
+                    in_tray: action.in_tray,
+                    ..default
+                };
                 *action = default;
             }
         } else {
@@ -862,7 +890,7 @@ impl SettingsView {
                         tr!("请先启用动作", "Enable this action first")
                     },
                 );
-                let edit = button("edit", Icon::Edit, true, tr!("编辑动作", "Edit action"));
+                let edit = button("edit", Icon::Pen, true, tr!("编辑动作", "Edit action"));
                 let reset = button(
                     "reset",
                     if builtin { Icon::Undo } else { Icon::Trash },
@@ -1051,6 +1079,24 @@ mod tests {
             ),
         );
         assert!(hotkey_conflict_message(&store, &preferences).is_some());
+    }
+
+    #[cfg(feature = "embedded-host")]
+    #[test]
+    fn recipe_editor_preserves_shortcuts_and_visibility_saved_after_opening() {
+        let mut latest = QuickActionStore::default();
+        let key = HotkeySpec::from_key_name("F8", crate::hotkey::CTRL).unwrap();
+        let row = latest.find_mut("ocr-copy").unwrap();
+        row.hotkey = Some(key);
+        row.in_tray = false;
+        row.enabled = false;
+        let mut edit = builtin_action("ocr-copy").unwrap();
+        edit.name = "本地识别".into();
+        let merged = merge_action(latest, Some("ocr-copy"), edit).unwrap();
+        let result = merged.find("ocr-copy").unwrap();
+        assert_eq!(result.hotkey, Some(key));
+        assert!(!result.in_tray && !result.enabled);
+        assert_eq!(result.name, "本地识别");
     }
 
     #[test]

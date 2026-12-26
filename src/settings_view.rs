@@ -348,8 +348,12 @@ impl SettingsView {
                     }
                 });
             }
-            if route.tab == Some(SettingsTab::Hotkeys) && !self.quick_actions.editing() {
-                self.quick_actions.reload();
+            if route.key == "quick-actions" {
+                if !self.quick_actions.editing() {
+                    self.quick_actions.reload();
+                }
+            } else if route.tab == Some(SettingsTab::Hotkeys) {
+                self.quick_actions.enter_shortcuts(cx);
             }
             if let Some(tab) = route.tab {
                 self.switch_tab(tab, window, cx);

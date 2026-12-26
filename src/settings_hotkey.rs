@@ -566,10 +566,7 @@ impl SettingsView {
                             .min_w(px(0.))
                             .text_size(px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(tr!(
-                                "为常用操作追加组合",
-                                "Extra shortcuts for common actions"
-                            )),
+                            .child(tr!("为常用操作追加组合", "Extra shortcuts")),
                     )
                     .child(
                         widgets::chip(
@@ -639,7 +636,16 @@ impl SettingsView {
                 palette.accent,
             )
         } else {
-            (target.description().into(), palette.muted)
+            let description = if cfg!(feature = "embedded-host") && target == HotkeyTarget::Settings
+            {
+                tr!(
+                    "打开截图与标注设置。",
+                    "Open capture and annotation settings."
+                )
+            } else {
+                target.description()
+            };
+            (description.into(), palette.muted)
         };
         let text = div()
             .flex_1()
@@ -791,7 +797,11 @@ pub(crate) fn hotkey_box(
     } else {
         div()
             .text_color(rgb(palette.muted))
-            .child(tr!("未设置", "Not set"))
+            .child(if cfg!(feature = "embedded-host") {
+                tr!("点击设置", "Set shortcut")
+            } else {
+                tr!("未设置", "Not set")
+            })
             .into_any_element()
     };
     div()
@@ -828,6 +838,9 @@ pub(crate) fn hotkey_box(
                 .min_w(px(0.))
                 .flex()
                 .items_center()
+                .when(cfg!(feature = "embedded-host") && keys.is_none(), |s| {
+                    s.justify_center()
+                })
                 .child(content),
         )
 }
