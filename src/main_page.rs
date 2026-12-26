@@ -102,6 +102,11 @@ impl MainPage {
 }
 
 /// 截图、录屏等会话里打开主界面：不占用会话进程，已有窗口时只切页。
+#[cfg(feature = "embedded-host")]
+pub(crate) fn launch(page: MainPage) -> crate::Result<()> {
+    crate::embedded_resident::request_page(page.name()).map_err(Into::into)
+}
+#[cfg(not(feature = "embedded-host"))]
 pub(crate) fn launch(page: MainPage) -> crate::Result<()> {
     use std::os::windows::process::CommandExt;
     if SettingsView::activate_existing(Some(page))? {

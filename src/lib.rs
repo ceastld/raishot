@@ -6,6 +6,12 @@ pub mod i18n;
 pub mod brand;
 #[cfg(feature = "embedded-host")]
 pub mod embedded;
+#[cfg(feature = "embedded-host")]
+pub mod embedded_view;
+#[cfg(feature = "embedded-host")]
+pub mod embedded_resident;
+#[cfg(feature = "embedded-host")]
+pub mod embedded_triggers;
 mod annotation;
 mod arrow_geometry;
 mod audio_capture;

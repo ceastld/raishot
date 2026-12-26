@@ -859,7 +859,7 @@ fn run_mode_quick(full_screen: bool, all_screens: bool, smoke: Smoke, quick: u32
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     prelude.dpi_done_qpc = prelude.clock();
-    let mutex = unsafe { CreateMutexW(None, false, w!("Local\\RustShot.MVP.Capture"))? };
+    let mutex = unsafe { CreateMutexW(None, false, crate::brand::CAPTURE_MUTEX)? };
     // 查询计时器可能改变 LastError，先保存 mutex 的原始结果。
     let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     prelude.mutex_done_qpc = prelude.clock();

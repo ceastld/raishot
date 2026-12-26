@@ -1,7 +1,13 @@
 //! 托盘给设置页的有界本机回执；签名、PID 和跨进程 QPC 排除旧请求的状态。
 use crate::preferences::{self, Preferences};
 use std::io::Read;
-use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const STATUS: &str = if cfg!(feature = "embedded-host") {
+    "embedded-hotkey-status.ini"
+} else {
+    "hotkey-status.ini"
+};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -58,7 +64,7 @@ pub(crate) fn write(requested: &Preferences, success: bool, message: &str) {
     let temp = directory.join(format!("hotkey-status-{}.tmp", std::process::id()));
     let result = std::fs::create_dir_all(&directory)
         .and_then(|_| std::fs::write(&temp, text))
-        .and_then(|_| std::fs::rename(&temp, directory.join("hotkey-status.ini")));
+        .and_then(|_| std::fs::rename(&temp, directory.join(STATUS)));
     if result.is_err() {
         let _ = std::fs::remove_file(temp);
     }
@@ -68,7 +74,7 @@ pub(crate) fn read(requested: &Preferences, requested_after: u64) -> Option<(boo
         return None;
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(preferences::data_dir().join("hotkey-status.ini"))
+    std::fs::File::open(preferences::data_dir().join(STATUS))
         .ok()?
         .take(8193)
         .read_to_end(&mut bytes)
@@ -93,7 +99,7 @@ pub(crate) fn read(requested: &Preferences, requested_after: u64) -> Option<(boo
     let expected: u32 = field("pid")?.parse().ok()?;
     let mut owner = 0;
     unsafe {
-        let tray = FindWindowW(w!("RustShot.MVP.Window"), None).ok()?;
+        let tray = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None).ok()?;
         GetWindowThreadProcessId(tray, Some(&mut owner));
     }
     if owner == 0 || owner != expected {

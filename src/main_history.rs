@@ -78,6 +78,16 @@ pub(crate) struct HistoryPage {
     _subscriptions: Vec<Subscription>,
 }
 impl HistoryPage {
+    #[cfg(feature = "embedded-host")]
+    pub(super) fn dismiss_menu(&mut self) {
+        self.tools.menu = None;
+    }
+
+    #[cfg(feature = "embedded-host")]
+    pub(super) fn is_composing(&self, cx: &gpui::App) -> bool {
+        self.search.read(cx).is_composing()
+    }
+
     pub(super) fn has_pending_deletion(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -106,7 +116,7 @@ impl HistoryPage {
         // 截图、贴图多在主窗口之外完成（含“新建”菜单先收起主窗口）；回到主窗口时补一次过期重扫。
         let activation =
             cx.observe_window_activation(window, |view: &mut SettingsView, window, cx| {
-                if window.is_window_active() && view.page == super::main_page::MainPage::History {
+                if window.is_window_active() && view.panel_active() && view.page == super::main_page::MainPage::History {
                     view.history_refresh_if_stale(cx);
                 }
             });
@@ -867,9 +877,10 @@ impl SettingsView {
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
         let visible = self.history_visible(cx);
-        let viewport = f32::from(window.viewport_size().width);
-        // 内容区左右各 32 内边距，另留滚动条宽度；网格不足 560 时收起详情栏。
-        let full_width = (viewport - super::sidebar_width(window) - 64. - 12.).max(160.);
+        let viewport = self.panel_width(window);
+        let inset = if self.is_panel() { self.host_inset(viewport) } else { 32. };
+        // 仅按实际内容区排布网格。保留滚动条空间，窄屏自动隐藏详情栏。
+        let full_width = (viewport - inset * 2. - 12.).max(160.);
         let detail_fits = full_width - DETAIL_WIDTH >= 560.;
         let detail = self.history.detail && detail_fits;
         let native = crate::gpui_capture::hwnd(window);
@@ -910,7 +921,8 @@ impl SettingsView {
             full_width
         };
 
-        let mut segments = widgets::segmented(surface);
+        let compact = self.is_panel() && grid_width < 530.;
+        let mut segments = widgets::segmented(surface).when(compact, |row| row.flex_wrap());
         for filter in Filter::ALL {
             let count = self
                 .history
@@ -941,6 +953,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap_3()
+            .when(compact, |row| row.w_full().gap_2().flex_wrap())
             .when(self.history.filter == Filter::Recordings, |bar| {
                 bar.child(
                     widgets::button(
@@ -966,6 +979,7 @@ impl SettingsView {
                 div()
                     .w(px(220.))
                     .flex_shrink_0()
+                    .when(compact, |row| row.flex_1().min_w(px(114.)))
                     .child(self.history.search.clone()),
             )
             .child(
@@ -991,7 +1005,7 @@ impl SettingsView {
             });
         let toolbar = div()
             .flex_shrink_0()
-            .px_8()
+            .px(px(inset))
             .pb_3()
             .flex()
             .flex_wrap()
@@ -1059,7 +1073,9 @@ impl SettingsView {
             notices.push(notice(warning.clone(), palette, surface).into_any_element());
         }
 
-        let grid = self.history_grid(&visible, grid_width, cx);
+        let grid = self.history_grid(&visible, grid_width, inset, cx);
+        let tools = (self.panel_route("tools") && self.history.tools.pick.is_none())
+            .then(|| self.history_tools_palette(grid_width, inset, cx));
         let mut left = div()
             .relative()
             .flex_1()
@@ -1067,8 +1083,9 @@ impl SettingsView {
             .h_full()
             .flex()
             .flex_col()
+            .children(tools)
             .child(toolbar)
-            .children(notices.into_iter().map(|n| div().px_8().pb_3().child(n)))
+            .children(notices.into_iter().map(|n| div().px(px(inset)).pb_3().child(n)))
             .child(grid);
         let action_bar = self.history_action_bar(detail, cx);
         if !self.history.pending.is_empty() || action_bar.is_some() {
@@ -1151,6 +1168,7 @@ impl SettingsView {
         &mut self,
         visible: &[usize],
         width: f32,
+        inset: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = crate::theme::palette(cx);
@@ -1160,7 +1178,7 @@ impl SettingsView {
             .min_h(px(0.))
             .overflow_y_scroll()
             .track_scroll(&self.history.scroll)
-            .px_8()
+            .px(px(inset))
             .pb_8()
             .flex()
             .flex_col()

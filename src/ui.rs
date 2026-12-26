@@ -4,7 +4,7 @@ mod resident_pin_restore;
 use std::{
     mem::size_of,
     os::windows::process::CommandExt,
-    process::{Child, Command},
+    process::Child,
     time::{Duration, Instant},
 };
 use windows::{
@@ -27,7 +27,7 @@ const HOTKEY_RECORD_TIMER: usize = 12;
 /// 请托盘开始截图；主界面“新建”菜单也从这里发起。
 pub(crate) const CAPTURE_MESSAGE: u32 = WM_APP + 3;
 pub(crate) const PIN_MESSAGE: u32 = WM_APP + 10;
-const EXIT_MESSAGE: u32 = WM_APP + 5;
+pub(crate) const EXIT_MESSAGE: u32 = WM_APP + 5;
 const UPDATE_EXIT: u32 = WM_APP + 73;
 const STANDBY_TIMER: usize = 14;
 #[cfg(test)]
@@ -44,7 +44,7 @@ pub(crate) fn set_hotkey_recording(recording: bool, owner_window: usize) {
         return;
     }
     unsafe {
-        if let Ok(tray) = FindWindowW(w!("RustShot.MVP.Window"), None) {
+        if let Ok(tray) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) {
             let token = if recording {
                 owner_window as isize
             } else {
@@ -65,7 +65,7 @@ pub(crate) fn report_capture_started() {
         return;
     }
     unsafe {
-        if let Ok(resident) = FindWindowW(w!("RustShot.MVP.Window"), None) {
+        if let Ok(resident) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) {
             if !resident.0.is_null() {
                 let _ = PostMessageW(
                     Some(resident),
@@ -80,7 +80,7 @@ pub(crate) fn report_capture_started() {
 fn starts_capture(argument: &str) -> bool {
     matches!(
         argument,
-        "--region" | "--fullscreen" | "--all-screens" | "--smoke"
+        "--region" | "--fullscreen" | "--all-screens" | "--smoke" | "--record"
     )
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +182,10 @@ fn worker_argument(message: u32, parameter: usize, smoke: bool) -> &'static str 
     } else {
         parameter & 0xf
     };
+    #[cfg(feature = "embedded-host")]
+    if mode == crate::embedded_resident::RECORD {
+        return "--record";
+    }
     if mode & 8 != 0 {
         "--settings"
     } else if mode & 4 != 0 {
@@ -446,6 +450,8 @@ impl NativeState {
         self.pin_workers
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         let mut owners: Vec<_> = self.pin_workers.iter().map(Child::id).collect();
+        #[cfg(feature = "embedded-host")]
+        owners.extend(crate::embedded_resident::extra_pin_owners());
         if let Some(child) = self.worker.as_mut() {
             if matches!(child.try_wait(), Ok(None)) {
                 owners.push(child.id());
@@ -474,6 +480,11 @@ impl NativeState {
 
     /// 菜单与全局快捷键共享命令分派；分组操作不创建 GPU 会话。
     fn dispatch_command(&mut self, target: HotkeyTarget) -> Result<()> {
+        #[cfg(feature = "embedded-host")]
+        if target == HotkeyTarget::PinWorkspace {
+            crate::embedded_resident::open_page("pins");
+            return Ok(());
+        }
         if let Some(parameter) = capture_command_parameter(target) {
             unsafe {
                 PostMessageW(
@@ -523,8 +534,30 @@ impl NativeState {
         Ok(())
     }
 
+    fn manage_pins(&mut self, mode: u32) {
+        let owners = self.pin_owners();
+        use crate::pin_native::Manage;
+        let action = match mode {
+            tray::PIN_HIDE => Manage::Hide,
+            tray::PIN_SHOW => Manage::Show,
+            _ => Manage::Close,
+        };
+        match crate::pin_workspace_runtime::manage(&owners, action) {
+            Ok(count) if count + crate::pin_native::manage(&owners, action) == 0 => {
+                balloon(
+                    self,
+                    tr!("当前没有可操作的贴图。", "There are no pins to act on."),
+                    false,
+                );
+            }
+            Err(error) => balloon(self, &error.to_string(), true),
+            _ => {}
+        }
+    }
     fn reload_quick_actions(&mut self) {
         let requested = crate::quick_action_store::QuickActionStore::load();
+        #[cfg(feature = "embedded-host")]
+        let requested = crate::embedded_triggers::for_resident_actions(requested);
         let mut active = requested.clone();
         let desired: Vec<_> = requested
             .actions
@@ -646,6 +679,8 @@ impl NativeState {
             }
         }
         self.quick_actions = active;
+        #[cfg(feature = "embedded-host")]
+        crate::embedded_resident::published(&self.hotkey_preferences, &self.quick_actions);
         if !errors.is_empty() {
             balloon(self, &errors.join("；"), true);
         }
@@ -700,7 +735,7 @@ impl NativeState {
         self.spawn_pin_args(&[argument.into()])
     }
     fn spawn_pin_args(&mut self, arguments: &[std::ffi::OsString]) -> Result<()> {
-        let child = Command::new(std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE))
+        let child = crate::brand::worker_command()?
             .args(arguments)
             .creation_flags(0x08000000)
             .spawn()?;
@@ -911,15 +946,21 @@ impl Drop for NativeState {
             for action in &mut self.quick_hotkeys {
                 let _ = action.hotkey.set(None);
             }
+            #[cfg(feature = "embedded-host")]
+            for pid in crate::embedded_resident::extra_pin_owners() {
+                request_worker_close(pid);
+            }
+            #[cfg(not(feature = "embedded-host"))]
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray);
             let _ = DestroyWindow(self.hwnd);
+            #[cfg(not(feature = "embedded-host"))]
             let _ = DestroyIcon(self.tray.hIcon);
             let _ = CloseHandle(self.mutex);
         }
     }
 }
 
-fn close_worker(child: &mut Child) {
+fn request_worker_close(pid: u32) -> bool {
     struct Request {
         pid: u32,
         has_pins: bool,
@@ -938,15 +979,20 @@ fn close_worker(child: &mut Child) {
         windows::core::BOOL(1)
     }
     let mut request = Request {
-        pid: child.id(),
+        pid,
         has_pins: false,
     };
     unsafe {
         let _ = EnumWindows(Some(close_window), LPARAM(&mut request as *mut _ as isize));
     }
+    request.has_pins
+}
+
+fn close_worker(child: &mut Child) {
+    let has_pins = request_worker_close(child.id());
     // 先给录屏面板机会结束编码；无响应的自有进程才强制清理。
-    let deadline = std::time::Instant::now()
-        + std::time::Duration::from_secs(if request.has_pins { 10 } else { 2 });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(if has_pins { 10 } else { 2 });
     while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -964,6 +1010,12 @@ fn set_text(dst: &mut [u16], text: &str) {
     }
 }
 
+#[cfg(feature = "embedded-host")]
+fn balloon(_: &NativeState, message: &str, error: bool) {
+    crate::embedded_resident::notify(message, error);
+}
+
+#[cfg(not(feature = "embedded-host"))]
 fn balloon(native: &NativeState, message: &str, error: bool) {
     unsafe {
         let mut data = native.tray;
@@ -975,6 +1027,7 @@ fn balloon(native: &NativeState, message: &str, error: bool) {
     }
 }
 
+#[cfg(not(feature = "embedded-host"))]
 fn tray_icon() -> Result<HICON> {
     // 常驻进程仅加载已由 SVG 生成的原生 ICO，不启动 GPUI 或图像解码库。
     let bytes = include_bytes!("../assets/app.ico");
@@ -1020,7 +1073,10 @@ fn update_tip(native: &mut NativeState, preferences: &crate::preferences::Prefer
 
 fn reload_hotkey(native: &mut NativeState) {
     let requested = crate::preferences::Preferences::load();
+    #[cfg(feature = "embedded-host")]
+    let requested = crate::embedded_triggers::for_resident(requested);
     // 设置保存后会投递 RELOAD；托盘提示与通知随之切换语言。
+    #[cfg(not(feature = "embedded-host"))]
     crate::i18n::apply(requested.language);
     if native.hotkey_recording.is_some() {
         native.pending_hotkey_reload = true;
@@ -1198,6 +1254,7 @@ fn reload_hotkey(native: &mut NativeState) {
     }
     let preferences = native.hotkey_preferences.clone();
     update_tip(native, &preferences);
+    #[cfg(not(feature = "embedded-host"))]
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &native.tray);
     }
@@ -1252,7 +1309,7 @@ pub fn request_resident_exit(timeout: std::time::Duration) -> Result<bool> {
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
     unsafe {
-        let Ok(hwnd) = FindWindowW(w!("RustShot.MVP.Window"), None) else {
+        let Ok(hwnd) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) else {
             return Ok(true);
         };
         if hwnd.0.is_null() {
@@ -1282,7 +1339,7 @@ pub(crate) fn exit_for_update() -> bool {
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
     unsafe {
-        let Ok(hwnd) = FindWindowW(w!("RustShot.MVP.Window"), None) else {
+        let Ok(hwnd) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) else {
             return false;
         };
         let mut pid = 0;
@@ -1303,6 +1360,10 @@ pub(crate) fn exit_for_update() -> bool {
 }
 
 fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
+    // 嵌入线程不解释宿主进程的参数或处理独立程序的启动逻辑。
+    #[cfg(feature = "embedded-host")]
+    let args: Vec<String> = vec!["--tray".into()];
+    #[cfg(not(feature = "embedded-host"))]
     let args: Vec<_> = std::env::args().skip(1).collect();
     let action_name = args
         .iter()
@@ -1321,16 +1382,22 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
         })
         .transpose()?;
     let capture_on_start = args.iter().any(|arg| arg == "--region") || start_quick.is_some();
-    let tray_only = std::env::args().skip(1).any(|arg| arg == "--tray");
+    let tray_only = args.iter().any(|arg| arg == "--tray");
     unsafe {
+        #[cfg(not(feature = "embedded-host"))]
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let mutex = CreateMutexW(None, false, w!("Local\\RustShot.MVP"))?;
+        let mutex = CreateMutexW(None, false, crate::brand::RESIDENT_MUTEX)?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(mutex);
+            if cfg!(feature = "embedded-host") {
+                return Err(
+                    tr!("截图服务已在运行。", "Capture service is already running.").into(),
+                );
+            }
             if idle_probe || smoke {
                 return Err(format!("请先退出 {}，再运行常驻测试", crate::brand::NAME).into());
             }
-            let hwnd = FindWindowW(w!("RustShot.MVP.Window"), None)?;
+            let hwnd = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None)?;
             if !tray_only {
                 let mut resident_pid = 0;
                 if GetWindowThreadProcessId(hwnd, Some(&mut resident_pid)) == 0 || resident_pid == 0
@@ -1353,7 +1420,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
-            lpszClassName: w!("RustShot.MVP.Window"),
+            lpszClassName: crate::brand::RESIDENT_WINDOW_CLASS,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
@@ -1379,6 +1446,8 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
             None,
         )?;
         let preferences = crate::preferences::Preferences::load();
+        #[cfg(feature = "embedded-host")]
+        let preferences = crate::embedded_triggers::for_resident(preferences);
         SetPropW(
             hwnd,
             w!("RustShot.Resident.Token"),
@@ -1436,12 +1505,16 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                 uID: 1,
                 uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
                 uCallbackMessage: tray::NOTIFICATION,
+                #[cfg(not(feature = "embedded-host"))]
                 hIcon: tray_icon()?,
                 ..Default::default()
             },
         };
         update_tip(&mut native, &preferences);
-        native.modern_tray = tray::add(&native.tray)?;
+        #[cfg(not(feature = "embedded-host"))]
+        {
+            native.modern_tray = tray::add(&native.tray)?;
+        }
         let (mut active, conflicts) = startup_hotkey_preferences(&preferences);
         let mut registered = conflicts.is_empty();
         let mut registration_errors: Vec<_> = conflicts
@@ -1499,6 +1572,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
         let registration_message = registration_errors.join("；");
         native.hotkey_preferences = active.clone();
         update_tip(&mut native, &active);
+        #[cfg(not(feature = "embedded-host"))]
         let _ = Shell_NotifyIconW(NIM_MODIFY, &native.tray);
         native.reload_quick_actions();
         crate::hotkey_status::write(&preferences, registered, &registration_message);
@@ -1547,6 +1621,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                 eprintln!("贴图会话恢复检查计时器不可用");
             }
         }
+        #[cfg(not(feature = "embedded-host"))]
         if !idle_probe && !smoke {
             if let Err(error) = crate::autostart::repair_moved() {
                 eprintln!("开机启动项检查失败：{error}");
@@ -1561,6 +1636,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
             println!("{{\"phase\":\"resident_before\",\"working_set_mib\":{w:.2},\"private_mib\":{p:.2}}}");
             PostMessageW(Some(hwnd), CAPTURE_MESSAGE, WPARAM(0), LPARAM(0))?;
         }
+        #[cfg(not(feature = "embedded-host"))]
         let _update_checks = if !idle_probe
             && !smoke
             && std::env::var("RUSTSHOT_QA_NO_RESIDENT_NOTIFY").as_deref() != Ok("1")
@@ -1576,6 +1652,10 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
         } else {
             None
         };
+        #[cfg(feature = "embedded-host")]
+        if !crate::embedded_resident::ready(hwnd) {
+            return Ok(());
+        }
         let mut completed = 0;
         let mut message = MSG::default();
         // 独立托盘诊断旗只在此处读取；worker 继承它也不会开启首屏前 IO。
@@ -1614,6 +1694,13 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                         },
                     );
             // 外层直接消费截图通知；同步 Shell 回调仍由 WindowProc 仅转发事件。
+            #[cfg(feature = "embedded-host")]
+            if matches!(
+                message.message,
+                tray::NOTIFICATION | tray::EVENT | tray::RESTORE | UPDATE_EXIT
+            ) {
+                continue;
+            }
             if matches!(message.message, tray::NOTIFICATION | tray::EVENT) {
                 match tray::action(message.wParam, message.lParam, native.modern_tray) {
                     Some(tray::Action::Capture) => {
@@ -1677,6 +1764,26 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                 }
             }
             match message.message {
+                #[cfg(feature = "embedded-host")]
+                crate::embedded_resident::NAVIGATE => {
+                    crate::embedded_resident::navigate(message.wParam.0)
+                }
+                #[cfg(feature = "embedded-host")]
+                crate::embedded_resident::ACTION => {
+                    use crate::embedded_resident::{CLOSE_PINS, HIDE_PINS, SHOW_PINS};
+                    match message.wParam.0 {
+                        CLOSE_PINS => native.manage_pins(tray::PIN_CLOSE),
+                        SHOW_PINS => native.manage_pins(tray::PIN_SHOW),
+                        HIDE_PINS => native.manage_pins(tray::PIN_HIDE),
+                        index => {
+                            if let Some(&target) = HotkeyTarget::ALL.get(index) {
+                                if let Err(error) = native.dispatch_command(target) {
+                                    balloon(&native, &error.to_string(), true);
+                                }
+                            }
+                        }
+                    }
+                }
                 UPDATE_EXIT => {
                     let requester = message.wParam.0 as u32;
                     let now = std::time::SystemTime::now()
@@ -1795,8 +1902,8 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                 }
                 resident_pin_restore::READY => {
                     if native.startup_pin_restore.complete(message.wParam.0 == 1) {
-                        let child = std::env::current_exe().and_then(|path| {
-                            Command::new(path.with_file_name(crate::brand::GPUI_EXE))
+                        let child = crate::brand::worker_command().and_then(|mut command| {
+                            command
                                 .arg("--pin-session-restore")
                                 .creation_flags(0x08000000)
                                 .spawn()
@@ -1825,7 +1932,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                         let busy = OpenMutexW(
                             SYNCHRONIZATION_ACCESS_RIGHTS(0x00100000),
                             false,
-                            w!("Local\\RustShot.MVP.Capture"),
+                            crate::brand::CAPTURE_MUTEX,
                         );
                         if let Ok(handle) = busy {
                             let _ = CloseHandle(handle);
@@ -1902,12 +2009,14 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                         if actual == owner
                             && GetForegroundWindow() == target
                             // 主界面标题为品牌名；旧版设置窗标题随界面语言变化，一并接受。
-                            && [
+                            && (if cfg!(feature = "embedded-host") {
+                                owner == std::process::id()
+                            } else { [
                                 crate::brand_name!(),
                                 concat!(crate::brand_name!(), " · 设置"),
                                 concat!(crate::brand_name!(), " · Settings"),
                             ]
-                            .contains(&String::from_utf16_lossy(&title[..size.max(0) as usize]).as_str())
+                            .contains(&String::from_utf16_lossy(&title[..size.max(0) as usize]).as_str()) })
                             && native.suspend_hotkeys().is_ok()
                         {
                             native.hotkey_recording = Some((owner, target));
@@ -1969,6 +2078,15 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                     } else {
                         message.wParam.0
                     };
+                    #[cfg(feature = "embedded-host")]
+                    if matches!(parameter & 0xf, 4 | 8) {
+                        crate::embedded_resident::open_page(if parameter & 8 != 0 {
+                            "general"
+                        } else {
+                            "gallery"
+                        });
+                        continue;
+                    }
                     let quick = (parameter >> 32) as u32;
                     if crate::quick_action::QuickRecipe::unpack(quick).is_err() {
                         continue;
@@ -2001,7 +2119,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                     let capture_busy = match OpenMutexW(
                         SYNCHRONIZATION_ACCESS_RIGHTS(0x00100000),
                         false,
-                        w!("Local\\RustShot.MVP.Capture"),
+                        crate::brand::CAPTURE_MUTEX,
                     ) {
                         Ok(handle) => {
                             let _ = CloseHandle(handle);
@@ -2019,15 +2137,20 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                         native.worker_is_capture = false;
                     }
                     if launch != WorkerLaunch::Wait {
-                        let executable =
-                            std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE);
                         let argument = worker_argument(CAPTURE_MESSAGE, parameter, smoke);
+                        #[cfg(feature = "embedded-host")]
+                        if starts_capture(argument) {
+                            if let Err(error) = crate::embedded_resident::before_capture() {
+                                balloon(&native, &error, true);
+                                continue;
+                            }
+                        }
                         let qpc = if message.message == CAPTURE_MESSAGE && message.lParam.0 > 0 {
                             message.lParam.0 as i64
                         } else {
                             crate::capture_standby::qpc()
                         };
-                        if !smoke && starts_capture(argument) {
+                        if !smoke && starts_capture(argument) && argument != "--record" {
                             let mode = match argument {
                                 "--fullscreen" => 1,
                                 "--all-screens" => 2,
@@ -2053,7 +2176,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                                 continue;
                             }
                         }
-                        match Command::new(executable)
+                        match crate::brand::worker_command()?
                             .arg(argument)
                             .args(if quick == 0 {
                                 Vec::new()
@@ -2133,30 +2256,7 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                                 }
                             }
                             mode @ (tray::PIN_HIDE | tray::PIN_SHOW | tray::PIN_CLOSE) => {
-                                let owners = native.pin_owners();
-                                use crate::pin_native::Manage;
-                                let action = match mode {
-                                    tray::PIN_HIDE => Manage::Hide,
-                                    tray::PIN_SHOW => Manage::Show,
-                                    _ => Manage::Close,
-                                };
-                                match crate::pin_workspace_runtime::manage(&owners, action) {
-                                    Ok(count)
-                                        if count + crate::pin_native::manage(&owners, action)
-                                            == 0 =>
-                                    {
-                                        balloon(
-                                            &native,
-                                            tr!(
-                                                "当前没有可操作的贴图。",
-                                                "There are no pins to act on."
-                                            ),
-                                            false,
-                                        );
-                                    }
-                                    Err(error) => balloon(&native, &error.to_string(), true),
-                                    _ => {}
-                                }
+                                native.manage_pins(mode);
                             }
                             tray::HELP => {
                                 let args = ["--settings", "--page", "help"].map(Into::into);

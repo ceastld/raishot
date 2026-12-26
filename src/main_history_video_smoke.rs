@@ -159,6 +159,8 @@ fn memory_settings(
     history.scanned_at = Some(Instant::now());
     SettingsView::watch_content(window, cx);
     SettingsView {
+        #[cfg(feature = "embedded-host")]
+        embedded: None,
         quick_actions: crate::settings_quick_actions::QuickActionSettings::new_in_memory(
             window, cx,
         ),

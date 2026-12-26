@@ -298,6 +298,8 @@ fn memory_settings(window: &mut Window, cx: &mut Context<SettingsView>) -> Setti
     // 保持真实历史模型为空；不调用 activate/open_unique 或正常历史扫描。
     history.scanned_at = Some(Instant::now());
     SettingsView {
+        #[cfg(feature = "embedded-host")]
+        embedded: None,
         quick_actions: crate::settings_quick_actions::QuickActionSettings::new_in_memory(
             window, cx,
         ),

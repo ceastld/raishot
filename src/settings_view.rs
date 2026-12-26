@@ -156,6 +156,8 @@ impl SettingsTab {
     }
 }
 pub struct SettingsView {
+    #[cfg(feature = "embedded-host")]
+    pub(crate) embedded: Option<crate::embedded_view::Panel>,
     pub(crate) quick_actions: crate::settings_quick_actions::QuickActionSettings,
     pub(crate) tab: SettingsTab,
     pub(crate) preferences: Preferences,
@@ -260,111 +262,7 @@ impl SettingsView {
             |window, cx| {
                 window.set_window_title(crate::brand::NAME);
                 instance::activate(crate::gpui_capture::hwnd(window));
-                cx.new(|cx| {
-                    let (hotkey_native, native_status) = if cfg!(feature = "embedded-host") {
-                        (None, String::new())
-                    } else {
-                        match NativeHotkeyRecorder::install(crate::gpui_capture::hwnd(window)) {
-                            Ok(recorder) => (Some(recorder), String::new()),
-                            Err(error) => (
-                                None,
-                                trf!(
-                                    "原生热键录制不可用：{error}",
-                                    "Native hotkey recording unavailable: {error}"
-                                ),
-                            ),
-                        }
-                    };
-                    let hotkey_focus = cx.focus_handle();
-                    let blur = cx.on_blur(&hotkey_focus, window, |v: &mut Self, _, cx| {
-                        if v.recording_hotkey {
-                            v.stop_recording_hotkey();
-                            v.status = tr!(
-                                "已取消录制，保留原有快捷键。",
-                                "Recording canceled; the previous hotkey is kept."
-                            )
-                            .into();
-                            cx.notify();
-                        }
-                    });
-                    let activation =
-                        cx.observe_window_activation(window, |v: &mut Self, window, cx| {
-                            if window.is_window_active() {
-                                // 托盘等入口经窗口属性请求切页，激活时取走。
-                                if let Some(page) =
-                                    instance::take_requested_page(crate::gpui_capture::hwnd(window))
-                                {
-                                    if v.page == MainPage::History && page != MainPage::History {
-                                        v.history.hide_recovery();
-                                        v.history_clear_video_preview(cx);
-                                    }
-                                    v.show_page(page, cx);
-                                }
-                                v.refresh_content(cx);
-                                let latest = Preferences::load();
-                                v.preferences.pin_zoom_anchor = latest.pin_zoom_anchor;
-                                v.preferences.theme = latest.theme;
-                                v.preferences.language = latest.language;
-                                v.preferences.ocr_profile = latest.ocr_profile;
-                                crate::theme::set_mode(latest.theme, cx);
-                                crate::i18n::apply(latest.language);
-                                v.refresh_autostart();
-                                v.update.refresh();
-                                cx.notify();
-                            }
-                            if !window.is_window_active() && v.recording_hotkey {
-                                v.stop_recording_hotkey();
-                                v.status = tr!(
-                                    "已取消录制，保留原有快捷键。",
-                                    "Recording canceled; the previous hotkey is kept."
-                                )
-                                .into();
-                                cx.notify();
-                            }
-                        });
-                    Self::watch_content(window, cx);
-                    let ui_positions = Rc::new(RefCell::new(HashMap::new()));
-                    let save_settings = cx.new(|cx| {
-                        crate::settings_save::SaveSettings::new(window, ui_positions.clone(), cx)
-                    });
-                    let preferences = Preferences::load();
-                    let translation_fields =
-                        translation::TranslationFields::new(&preferences, window, cx);
-                    Self {
-                        quick_actions: crate::settings_quick_actions::QuickActionSettings::new(
-                            window, cx,
-                        ),
-                        tab: SettingsTab::default(),
-                        preferences,
-                        toolbar_config: ToolbarConfig::load(),
-                        autostart: crate::autostart::state().map_err(|error| error.to_string()),
-                        status: native_status,
-                        update: update::UpdateSettings::default(),
-                        general_scroll: ScrollHandle::new(),
-                        hotkey_focus,
-                        recording_hotkey: false,
-                        recording_hotkey_target: crate::hotkey::HotkeyTarget::Capture,
-                        hotkey_request: None,
-                        hotkey_request_started: 0,
-                        hotkey_error: None,
-                        recording_native: None,
-                        hotkey_native,
-                        trigger_recorder: None,
-                        recording_held: Vec::new(),
-                        recording_generation: 0,
-                        _hotkey_subscriptions: vec![blur, activation],
-                        ui_positions,
-                        save_settings,
-                        translation_fields,
-                        page: page.unwrap_or_default(),
-                        pins: main_pins::PinsPage::new(window, cx),
-                        history: main_history::HistoryPage::new(window, cx),
-                        media_popup: main_media_popup::MediaPopup::default(),
-                        tool_popup: main_tool_popup::ToolPopup::default(),
-                        _instance: None,
-                        toast: Default::default(),
-                    }
-                })
+                cx.new(|cx| Self::new_content(window, page, cx))
             },
         )?;
         let registration = settings.update(cx, |view, window, cx| -> Result<()> {
@@ -386,6 +284,240 @@ impl SettingsView {
         }
         Ok(Some(settings))
     }
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn new_panel(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new_content(window, None, cx);
+        view.embedded = Some(Default::default());
+        view
+    }
+
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn panel_editing(&self, cx: &App) -> bool {
+        let save = self.save_settings.read(cx);
+        self.recording_hotkey || self.hotkey_request.is_some()
+            || self.quick_actions.has_changes(cx)
+            || self.pins.is_renaming()
+            || self.history.is_composing(cx)
+            || self.translation_has_changes(cx)
+            || self.translation_fields.is_composing(cx)
+            || save.has_changes() || save.is_composing(cx)
+    }
+
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn panel_overlay(&self) -> bool {
+        self.tool_popup.is_open() || self.media_popup.is_open()
+    }
+
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn panel_can_leave(&self, cx: &App) -> bool {
+        !self.panel_editing(cx) && !self.tool_popup.is_open()
+    }
+
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn show_panel(
+        &mut self,
+        route: crate::embedded_view::Route,
+        width: f32,
+        navigate: Option<crate::embedded_view::Navigate>,
+        entering: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.embedded = Some(crate::embedded_view::Panel {
+            route: route.key, active: true, width, navigate,
+        });
+        if entering {
+            if self.recording_hotkey {
+                self.stop_recording_hotkey();
+            }
+            self.status.clear();
+            self.history.dismiss_menu();
+            if let Some(tab) = route.tab {
+                self.switch_tab(tab, window, cx);
+            } else {
+                let unchanged = self.page == route.page;
+                self.show_page(route.page, cx);
+                if unchanged {
+                    self.refresh_content(cx);
+                }
+            }
+            // 挂载后才聚焦列表。在缩放、切换外观或异步重绘时保留输入框的焦点。
+            cx.defer_in(window, move |view, window, _cx| {
+                if !view.panel_route(route.key) || !view.panel_active() {
+                    return;
+                }
+                match route.page {
+                    MainPage::History => window.focus(&view.history_focus_handle()),
+                    MainPage::Pins => window.focus(&view.pins.focus_handle()),
+                    _ => {}
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn suspend_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.embedded {
+            panel.active = false;
+        }
+        if self.recording_hotkey {
+            self.stop_recording_hotkey();
+        }
+        self.history.dismiss_menu();
+        if self.media_popup.is_open() {
+            self.close_media_popup(window, cx);
+        }
+        self.history_clear_video_preview(cx);
+    }
+
+    fn new_content(window: &mut Window, page: Option<MainPage>, cx: &mut Context<Self>) -> Self {
+        let (hotkey_native, native_status) = match NativeHotkeyRecorder::install(crate::gpui_capture::hwnd(window)) {
+                Ok(recorder) => (Some(recorder), String::new()),
+                Err(error) => (
+                    None,
+                    trf!(
+                        "原生热键录制不可用：{error}",
+                        "Native hotkey recording unavailable: {error}"
+                    ),
+                ),
+        };
+        let hotkey_focus = cx.focus_handle();
+        let blur = cx.on_blur(&hotkey_focus, window, |v: &mut Self, _, cx| {
+            if v.recording_hotkey {
+                v.stop_recording_hotkey();
+                v.status = tr!(
+                    "已取消录制，保留原有快捷键。",
+                    "Recording canceled; the previous hotkey is kept."
+                )
+                .into();
+                cx.notify();
+            }
+        });
+        let activation =
+            cx.observe_window_activation(window, |v: &mut Self, window, cx| {
+                if window.is_window_active() && v.panel_active() {
+                    // 托盘等入口经窗口属性请求切页，激活时取走。
+                    if let Some(page) = (!v.is_panel())
+                        .then(|| instance::take_requested_page(crate::gpui_capture::hwnd(window)))
+                        .flatten()
+                    {
+                        if v.page == MainPage::History && page != MainPage::History {
+                            v.history.hide_recovery();
+                            v.history_clear_video_preview(cx);
+                        }
+                        v.show_page(page, cx);
+                    }
+                    v.refresh_content(cx);
+                    let latest = Preferences::load();
+                    v.preferences.pin_zoom_anchor = latest.pin_zoom_anchor;
+                    v.preferences.theme = latest.theme;
+                    v.preferences.language = latest.language;
+                    v.preferences.ocr_profile = latest.ocr_profile;
+                    if !v.is_panel() {
+                        crate::theme::set_mode(latest.theme, cx);
+                        crate::i18n::apply(latest.language);
+                        v.refresh_autostart();
+                        v.update.refresh();
+                    }
+                    cx.notify();
+                }
+                if !window.is_window_active() && v.recording_hotkey {
+                    v.stop_recording_hotkey();
+                    v.status = tr!(
+                        "已取消录制，保留原有快捷键。",
+                        "Recording canceled; the previous hotkey is kept."
+                    )
+                    .into();
+                    cx.notify();
+                }
+            });
+        Self::watch_content(window, cx);
+        let ui_positions = Rc::new(RefCell::new(HashMap::new()));
+        let save_settings = cx.new(|cx| {
+            crate::settings_save::SaveSettings::new(window, ui_positions.clone(), cx)
+        });
+        let preferences = Preferences::load();
+        let translation_fields =
+            translation::TranslationFields::new(&preferences, window, cx);
+        Self {
+            #[cfg(feature = "embedded-host")]
+            embedded: None,
+            quick_actions: crate::settings_quick_actions::QuickActionSettings::new(
+                window, cx,
+            ),
+            tab: SettingsTab::default(),
+            preferences,
+            toolbar_config: ToolbarConfig::load(),
+            autostart: if cfg!(feature = "embedded-host") {
+                Ok(crate::autostart::AutostartState::Off)
+            } else {
+                crate::autostart::state().map_err(|error| error.to_string())
+            },
+            status: native_status,
+            update: update::UpdateSettings::default(),
+            general_scroll: ScrollHandle::new(),
+            hotkey_focus,
+            recording_hotkey: false,
+            recording_hotkey_target: crate::hotkey::HotkeyTarget::Capture,
+            hotkey_request: None,
+            hotkey_request_started: 0,
+            hotkey_error: None,
+            recording_native: None,
+            hotkey_native,
+            trigger_recorder: None,
+            recording_held: Vec::new(),
+            recording_generation: 0,
+            _hotkey_subscriptions: vec![blur, activation],
+            ui_positions,
+            save_settings,
+            translation_fields,
+            page: page.unwrap_or_default(),
+            pins: main_pins::PinsPage::new(window, cx),
+            history: main_history::HistoryPage::new(window, cx),
+            media_popup: main_media_popup::MediaPopup::default(),
+            tool_popup: main_tool_popup::ToolPopup::default(),
+            _instance: None,
+            toast: Default::default(),
+        }
+    }
+
+    pub(crate) fn is_panel(&self) -> bool {
+        #[cfg(feature = "embedded-host")]
+        { self.embedded.is_some() }
+        #[cfg(not(feature = "embedded-host"))]
+        { false }
+    }
+    fn panel_active(&self) -> bool {
+        #[cfg(feature = "embedded-host")]
+        if let Some(panel) = &self.embedded {
+            return panel.active;
+        }
+        true
+    }
+    fn panel_width(&self, window: &Window) -> f32 {
+        #[cfg(feature = "embedded-host")]
+        if let Some(panel) = &self.embedded {
+            return panel.width;
+        }
+        f32::from(window.viewport_size().width) - sidebar_width(window)
+    }
+    fn host_inset(&self, available: f32) -> f32 {
+        let padding = if available < 480. { 12. } else { 20. };
+        if matches!(self.page, MainPage::History | MainPage::Pins) {
+            padding
+        } else {
+            padding.max(((available - 920.) / 2.).floor())
+        }
+    }
+    fn panel_route(&self, route: &str) -> bool {
+        #[cfg(feature = "embedded-host")]
+        if let Some(panel) = &self.embedded {
+            return panel.route == route;
+        }
+        let _ = route;
+        false
+    }
     fn watch_content(window: &mut Window, cx: &mut Context<Self>) {
         let hwnd = crate::gpui_capture::hwnd(window);
         // 其它进程的切页请求不一定能激活本窗口（前台授权），打开期间轻量轮询。
@@ -394,12 +526,17 @@ impl SettingsView {
                 .timer(std::time::Duration::from_millis(250))
                 .await;
             let alive = this.update_in(cx, |view: &mut Self, window, cx| {
-                if instance::take_update_changed(hwnd) {
+                if !view.panel_active() {
+                    return;
+                }
+                if !view.is_panel() && instance::take_update_changed(hwnd) {
                     view.update.refresh();
                     cx.notify();
                 }
-                if let Some(page) = instance::take_requested_page(hwnd) {
-                    view.show_page(page, cx);
+                if !view.is_panel() {
+                    if let Some(page) = instance::take_requested_page(hwnd) {
+                        view.show_page(page, cx);
+                    }
                 }
                 if view.page == MainPage::Pins {
                     view.pins_tick(cx);
@@ -473,6 +610,9 @@ impl SettingsView {
         self.preferences = latest.clone();
         self.preferences.language = mode;
         if self.save_preferences() {
+            if self.is_panel() {
+                return true;
+            }
             crate::i18n::apply(mode);
             cx.refresh_windows();
             self.status = tr!("语言已保存并立即应用。", "Language saved and applied.").into();
@@ -488,6 +628,9 @@ impl SettingsView {
         self.preferences = latest.clone();
         self.preferences.theme = mode;
         if self.save_preferences() {
+            if self.is_panel() {
+                return true;
+            }
             crate::theme::set_mode(mode, cx);
             self.status = tr!("主题已保存并立即应用。", "Theme saved and applied.").into();
             true
@@ -526,12 +669,9 @@ impl SettingsView {
             Ok(()) => {
                 saved = true;
                 unsafe {
-                    use windows::{
-                        core::w,
-                        Win32::{Foundation::*, UI::WindowsAndMessaging::*},
-                    };
+                    use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
                     if std::env::var_os("RUSTSHOT_QA_NO_RESIDENT_NOTIFY").is_none() {
-                        if let Ok(h) = FindWindowW(w!("RustShot.MVP.Window"), None) {
+                        if let Ok(h) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) {
                             let _ = PostMessageW(
                                 Some(h),
                                 crate::ui::RELOAD_MESSAGE,
@@ -581,7 +721,7 @@ impl SettingsView {
             (ThemeMode::Dark, "settings-theme-dark"),
         ] {
             choices = choices.child(
-                widgets::theme_choice(id, mode, crate::theme::mode(cx) == mode, palette)
+                widgets::theme_choice(id, mode, if self.is_panel() { self.preferences.theme == mode } else { crate::theme::mode(cx) == mode }, palette)
                     .child(self.settings_probe(id))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.save_theme(mode, cx);
@@ -591,7 +731,7 @@ impl SettingsView {
         }
         appearance_row(
             Icon::Theme,
-            tr!("界面主题", "Theme"),
+            if self.is_panel() { tr!("截图与贴图主题", "Capture and pin theme") } else { tr!("界面主题", "Theme") },
             tr!(
                 "跟随 Windows 外观，或固定使用浅色或深色。",
                 "Match Windows or always use light or dark mode."
@@ -635,11 +775,15 @@ impl SettingsView {
         }
         appearance_row(
             Icon::Globe,
-            tr!("显示语言", "Display language"),
-            tr!(
-                "更改后，已打开的窗口会立即切换语言。",
-                "Open windows switch languages immediately."
-            ),
+            if self.is_panel() { tr!("截图与贴图语言", "Capture and pin language") } else { tr!("显示语言", "Display language") },
+            if self.is_panel() {
+                tr!("主窗口沿用应用的语言。", "The main window follows the application language.")
+            } else {
+                tr!(
+                    "更改后，已打开的窗口会立即切换语言。",
+                    "Open windows switch languages immediately."
+                )
+            },
             choices,
             stacked,
             palette,
@@ -744,6 +888,16 @@ impl SettingsView {
     }
     pub(crate) fn show_page(&mut self, page: MainPage, cx: &mut Context<Self>) {
         if self.page != page {
+            #[cfg(feature = "embedded-host")]
+            if page == MainPage::History {
+                if let Some(panel) = &self.embedded {
+                    if !matches!(panel.route, "gallery" | "tools") {
+                        if let Some(navigate) = &panel.navigate {
+                            navigate("gallery");
+                        }
+                    }
+                }
+            }
             self.media_popup.dismiss_requested = true;
             if self.tool_popup.is_open() {
                 self.tool_popup.dismiss_requested = true;
@@ -794,7 +948,7 @@ impl SettingsView {
             window.blur();
         }
         self.tab = tab;
-        if tab == SettingsTab::General {
+        if tab == SettingsTab::General && !self.is_panel() {
             self.update.refresh();
         }
         cx.notify();
@@ -1122,6 +1276,7 @@ impl SettingsView {
                     )
             }
             SettingsTab::Translation => column.child(self.translation_settings(cx)),
+            SettingsTab::Hotkeys if self.panel_route("quick-actions") => column.child(self.quick_action_settings(cx)),
             SettingsTab::Hotkeys => column.child(self.hotkey_settings(cx)),
             SettingsTab::Save => column.child(self.save_settings.clone()),
             SettingsTab::Toolbar => column.child(self.toolbar_settings(width, window, cx)),
@@ -1220,7 +1375,10 @@ impl Render for SettingsView {
         if !recovery_notices.is_empty() {
             self.status = recovery_notices.join("；");
         }
-        crate::theme::sync_window(window, cx);
+        let embedded = self.is_panel();
+        if !embedded {
+            crate::theme::sync_window(window, cx);
+        }
         self.reconcile_media_popup(window, cx);
         self.reconcile_tool_popup(window, cx);
         self.ui_positions.borrow_mut().clear();
@@ -1239,9 +1397,8 @@ impl Render for SettingsView {
                     "Updating and restarting…"
                 ));
         }
-        let sidebar_width = sidebar_width(window);
-        let available = f32::from(window.viewport_size().width) - sidebar_width;
-        let inset = page_inset(self.page, available);
+        let available = self.panel_width(window);
+        let inset = if embedded { self.host_inset(available) } else { page_inset(self.page, available) };
         let width = available - 2. * inset;
         let body_content = match self.page {
             MainPage::Settings => self.tab_content(width, window, cx),
@@ -1249,6 +1406,7 @@ impl Render for SettingsView {
             MainPage::Pins | MainPage::History => div(),
         };
         let scroll_key = match self.page {
+            MainPage::Settings if self.panel_route("quick-actions") => if self.quick_actions.editing() { 91 } else { 90 },
             MainPage::Settings => self.tab as usize,
             page => 100 + page.wire(),
         };
@@ -1277,7 +1435,15 @@ impl Render for SettingsView {
         };
         let toast = self.status_toast(cx);
         let apply_bar = self.save_apply_bar(cx);
-        let (page_title, page_description) = if self.page == MainPage::Settings {
+        let (page_title, page_description) = if self.panel_route("quick-actions") {
+            (tr!("快捷动作", "Quick actions"), tr!("选择采集方式、编辑和输出步骤，并可给动作绑定快捷键。", "Combine capture, editing and output steps with a shortcut."))
+        } else if self.panel_route("hotkeys") {
+            (tr!("高级触发", "Advanced triggers"), tr!("为截图和贴图增加键盘、鼠标或滚轮组合。原有快捷键仍可使用。", "Add keyboard, mouse or wheel combinations for captures and pins. Existing shortcuts still work."))
+        } else if self.panel_route("tools") {
+            (tr!("图片工具", "Image tools"), tr!("选择工具后，从图库选取素材，也可直接拖入图片。", "Choose a tool and pick files from the library or drag images here."))
+        } else if self.panel_route("general") {
+            (tr!("截图偏好", "Capture preferences"), tr!("调整截图与贴图窗口的外观、语言和本机历史。", "Appearance, language and local history for capture and pin windows."))
+        } else if self.page == MainPage::Settings {
             (self.tab.title(), self.tab.description())
         } else {
             (self.page.title(), self.page.description())
@@ -1303,7 +1469,7 @@ impl Render for SettingsView {
             (None, Some(_)) => 32.,
             (Some(_), Some(_)) => header_action_width + 12. + 32.,
         };
-        let header_right = inset.max(titlebar::CAPTION_WIDTH + 16.);
+        let header_right = if embedded { inset } else { inset.max(titlebar::CAPTION_WIDTH + 16.) };
         let band = titlebar::resize_band(window);
         // 表单 IME/快捷键录制守卫挂在正文上；标题行的拖动与窗口按钮走原生
         // 非客户区命中，不产生客户区按下，因此始终可用。
@@ -1315,6 +1481,12 @@ impl Render for SettingsView {
             // 外部图片拖进主窗口任意位置：加入图库的“外部文件”组并选中。
             .on_drop(
                 cx.listener(|view, paths: &gpui::ExternalPaths, window, cx| {
+                    #[cfg(feature = "embedded-host")]
+                    if view.is_panel() && !view.panel_can_leave(cx) {
+                        view.status = tr!("请先结束当前编辑，再添加图片。", "Finish editing before adding images.").into();
+                        cx.notify();
+                        return;
+                    }
                     view.history_add_files(paths.paths().to_vec(), cx);
                     window.focus(&view.history_focus_handle());
                 }),
@@ -1340,7 +1512,7 @@ impl Render for SettingsView {
                     }
                 }),
             )
-            .child(self.sidebar(sidebar_width, band, cx))
+            .when(!embedded, |body| body.child(self.sidebar(sidebar_width(window), band, cx)))
             .child(
                 div()
                     .flex_1()
@@ -1358,7 +1530,7 @@ impl Render for SettingsView {
                                 div()
                                     .pl(px(inset))
                                     .pr(px(header_right))
-                                    .pt(px((titlebar::BRAND_HEIGHT - 32.) / 2.))
+                                    .pt(px(if embedded { 14. } else { (titlebar::BRAND_HEIGHT - 32.) / 2. }))
                                     .pb_4()
                                     .flex()
                                     .flex_col()
@@ -1372,7 +1544,7 @@ impl Render for SettingsView {
                                                 div()
                                                     .flex_1()
                                                     .min_w(px(0.))
-                                                    .text_size(px(24.))
+                                                    .text_size(px(if embedded { 19. } else { 24. }))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_ellipsis()
                                                     .child(page_title),
@@ -1388,15 +1560,17 @@ impl Render for SettingsView {
                                             .child(page_description),
                                     ),
                             )
-                            .child(titlebar::drag_layer(
-                                if header_action_width > 0. {
-                                    header_right + header_action_width + 8.
-                                } else {
-                                    titlebar::CAPTION_WIDTH
-                                },
-                                band,
-                            ))
-                            .child(titlebar::caption_buttons(band, window, cx)),
+                            .when(!embedded, |header| {
+                                header.child(titlebar::drag_layer(
+                                    if header_action_width > 0. {
+                                        header_right + header_action_width + 8.
+                                    } else {
+                                        titlebar::CAPTION_WIDTH
+                                    },
+                                    band,
+                                ))
+                                .child(titlebar::caption_buttons(band, window, cx))
+                            }),
                     )
                     .child(
                         div()

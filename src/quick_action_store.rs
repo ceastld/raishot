@@ -31,7 +31,23 @@ impl Default for QuickActionStore {
 }
 impl QuickActionStore {
     pub fn load() -> Self {
-        Self::load_at(config_path())
+        let path = config_path();
+        #[cfg(feature = "embedded-host")]
+        return Self::load_embedded_at(&path);
+        #[cfg(not(feature = "embedded-host"))]
+        Self::load_at(path)
+    }
+    #[cfg(feature = "embedded-host")]
+    fn load_embedded_at(path: &Path) -> Self {
+        // 首次沿用独立版的动作内容，但不接管动作热键。第一次编辑后两个列表独立演进。
+        if matches!(path.try_exists(), Ok(false)) {
+            let mut actions = Self::load_at(path.with_file_name("quick_actions.json"));
+            for action in &mut actions.actions {
+                action.hotkey = None;
+            }
+            return actions;
+        }
+        Self::load_at(path)
     }
     /// 文件缺失、读取失败或损坏时保留全部内置动作；损坏文件由 config_recovery 备份。
     pub fn load_at(path: impl AsRef<Path>) -> Self {
@@ -330,7 +346,11 @@ struct ActionEntry {
 }
 
 fn config_path() -> PathBuf {
-    crate::preferences::data_dir().join("quick_actions.json")
+    crate::preferences::data_dir().join(if cfg!(feature = "embedded-host") {
+        "embedded-quick-actions.json"
+    } else {
+        "quick_actions.json"
+    })
 }
 fn json_file(path: &Path) -> JsonFile<'_, ActionsFile> {
     JsonFile {
@@ -437,6 +457,23 @@ mod tests {
         ];
         store.actions.push(custom);
         store
+    }
+
+    #[cfg(feature = "embedded-host")]
+    #[test]
+    fn embedded_actions_copy_recipes_once_without_claiming_global_keys() {
+        let directory = crate::config_json::TestDir::new("embedded-quick");
+        let original = directory.join("quick_actions.json");
+        let path = directory.join("embedded-quick-actions.json");
+        let store = customized();
+        store.save_at(&original).unwrap();
+        let mut embedded = QuickActionStore::load_embedded_at(&path);
+        assert!(embedded.actions.iter().all(|action| action.hotkey.is_none()));
+        assert_eq!(embedded.find("ocr-copy").unwrap().recipe, store.find("ocr-copy").unwrap().recipe);
+        embedded.find_mut("ocr-copy").unwrap().enabled = false;
+        embedded.save_at(&path).unwrap();
+        assert_eq!(QuickActionStore::load_embedded_at(&path), embedded);
+        assert_eq!(QuickActionStore::load_at(original), store);
     }
 
     #[test]

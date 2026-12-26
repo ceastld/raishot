@@ -256,6 +256,11 @@ pub(crate) struct PinsPage {
     _subscriptions: Vec<Subscription>,
 }
 impl PinsPage {
+    #[cfg(feature = "embedded-host")]
+    pub(super) fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     pub(super) fn is_renaming(&self) -> bool {
         self.rename.is_some() || self.pending_group_rename.is_some()
     }
@@ -862,12 +867,13 @@ impl SettingsView {
         }
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
-        let width = (f32::from(window.viewport_size().width) - super::sidebar_width(window) - 64.)
-            .max(240.);
+        let panel_width = self.panel_width(window);
+        let inset = if self.is_panel() { self.host_inset(panel_width) } else { 32. };
+        let width = (panel_width - 2. * inset).max(240.);
         let root = div()
             .id("pins-page")
             .size_full()
-            .px_8()
+            .px(px(inset))
             .pb_6()
             .flex()
             .flex_col()

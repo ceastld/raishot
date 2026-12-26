@@ -28,6 +28,29 @@ pub const RESIDENT_EXE: &str = "raishot.exe";
 pub const GPUI_EXE: &str = "raishot-gpui.exe";
 pub const CLI_EXE: &str = "raishot-cli.exe";
 
+// 两个版本共享数据，但 Windows 消息只能发送给所属常驻线程。
+#[cfg(feature = "embedded-host")]
+pub(crate) const RESIDENT_CLASS_NAME: &str = "RustShot.Embedded.Window";
+#[cfg(not(feature = "embedded-host"))]
+pub(crate) const RESIDENT_CLASS_NAME: &str = "RustShot.MVP.Window";
+#[cfg(feature = "embedded-host")]
+pub(crate) const RESIDENT_WINDOW_CLASS: windows::core::PCWSTR =
+    windows::core::w!("RustShot.Embedded.Window");
+#[cfg(not(feature = "embedded-host"))]
+pub(crate) const RESIDENT_WINDOW_CLASS: windows::core::PCWSTR =
+    windows::core::w!("RustShot.MVP.Window");
+#[cfg(feature = "embedded-host")]
+pub(crate) const RESIDENT_MUTEX: windows::core::PCWSTR =
+    windows::core::w!("Local\\RustShot.Embedded");
+#[cfg(not(feature = "embedded-host"))]
+pub(crate) const RESIDENT_MUTEX: windows::core::PCWSTR = windows::core::w!("Local\\RustShot.MVP");
+#[cfg(feature = "embedded-host")]
+pub(crate) const CAPTURE_MUTEX: windows::core::PCWSTR =
+    windows::core::w!("Local\\RustShot.Embedded.Capture");
+#[cfg(not(feature = "embedded-host"))]
+pub(crate) const CAPTURE_MUTEX: windows::core::PCWSTR =
+    windows::core::w!("Local\\RustShot.MVP.Capture");
+
 /// 工作进程可由独立程序或同一宿主映像承载。
 pub(crate) fn worker_command() -> std::io::Result<std::process::Command> {
     let exe = std::env::current_exe()?;

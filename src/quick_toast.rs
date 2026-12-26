@@ -135,7 +135,7 @@ pub fn send(text: &str, screen: ScreenRect) -> bool {
         return false;
     };
     unsafe {
-        let Ok(resident) = FindWindowW(w!("RustShot.MVP.Window"), None) else {
+        let Ok(resident) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) else {
             return false;
         };
         if resident.0.is_null() {

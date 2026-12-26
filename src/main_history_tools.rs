@@ -323,6 +323,51 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// 宿主的工具页和图库菜单复用同一份工具注册表与选区逻辑。
+    pub(super) fn history_tools_palette(
+        &self,
+        width: f32,
+        inset: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let palette = crate::theme::palette(cx);
+        let surface = widgets::surface(cx);
+        let columns = if width < 520. { 2 } else { 4 };
+        let tools: Vec<_> = tool_registry::MENU.into_iter().flatten().collect();
+        let mut group = div().flex().flex_col().gap_2().flex_shrink_0().px(px(inset)).pb_3();
+        for row in tools.chunks(columns) {
+            let mut line = div().flex().gap_2();
+            for &tool in row {
+                let button = div()
+                    .id(SharedString::from(format!("gallery-tool-{}", tool.id())))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(if columns == 2 { 32. } else { 40. }))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(surface.line))
+                    .bg(rgb(surface.raised))
+                    .text_color(rgb(palette.foreground))
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.hover)).border_color(rgb(palette.accent)))
+                    .child(toolbar_icons::action(tool.icon(), palette.accent).size(px(16.)))
+                    .child(div().min_w(px(0.)).text_ellipsis().child(tool.title()))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        window.focus(&view.history.focus);
+                        view.history_tool(tool, cx);
+                    }));
+                line = line.child(button);
+            }
+            group = group.child(line);
+        }
+        group
+    }
+
     /// 选区够用就直接执行；不够就进入选择模式，保留已选中且被接受的项。
     pub(super) fn history_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         self.history.tools.menu = None;

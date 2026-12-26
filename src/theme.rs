@@ -92,7 +92,53 @@ pub(crate) fn change_identity(cx: &App) -> Option<Arc<()>> {
         .map(|state| Arc::clone(&state.change_identity))
 }
 pub(crate) fn palette(cx: &App) -> Palette {
-    Palette::new(is_light(cx))
+    let light = is_light(cx);
+    let base = Palette::new(light);
+    if in_host(cx) {
+        return Palette {
+            foreground: if light { 0x181e2a } else { 0xf1f1f1 },
+            muted: if light { 0x516187 } else { 0xbdbdbd },
+            accent: if light { 0x336cef } else { 0x6ca2ff },
+            accent_hover: if light { 0x265dd8 } else { 0x8ab6ff },
+            selected: if light { 0xebf2ff } else { 0x2b333f },
+            hover: if light { 0xf0f4fb } else { 0x303030 },
+            on_accent: if light { 0xffffff } else { 0x132139 },
+            ..base
+        };
+    }
+    base
+}
+
+#[cfg(feature = "embedded-host")]
+struct HostAppearance;
+#[cfg(feature = "embedded-host")]
+impl Global for HostAppearance {}
+
+pub(crate) fn in_host(cx: &App) -> bool {
+    #[cfg(feature = "embedded-host")]
+    { cx.has_global::<HostAppearance>() }
+    #[cfg(not(feature = "embedded-host"))]
+    { let _ = cx; false }
+}
+
+#[cfg(feature = "embedded-host")]
+pub(crate) fn apply_embedded(dark: bool, english: bool, cx: &mut App) -> bool {
+    let target = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let mut changed = false;
+    if !in_host(cx) {
+        cx.set_global(HostAppearance);
+        changed = true;
+    }
+    if mode(cx) != target {
+        set_mode(target, cx);
+        changed = true;
+    }
+    let language = if english {
+        crate::i18n::LanguageMode::English
+    } else {
+        crate::i18n::LanguageMode::Chinese
+    };
+    crate::i18n::apply(language) || changed
 }
 pub(crate) fn set_mode(mode: ThemeMode, cx: &mut App) {
     if cx.has_global::<ThemeState>() {

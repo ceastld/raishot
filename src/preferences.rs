@@ -241,14 +241,25 @@ impl Default for Preferences {
         }
     }
 }
+#[cfg(feature = "embedded-host")]
+#[path = "preferences_embedded.rs"]
+mod embedded;
+
 pub fn data_dir() -> PathBuf {
     std::env::var_os("RUSTSHOT_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(crate::brand::local_data_root)
 }
 impl Preferences {
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn embedded_shortcuts() -> Self {
+        embedded::load(Self::default(), &embedded::path())
+    }
     pub fn load() -> Self {
-        Self::load_at(&data_dir().join("settings.json"))
+        let profile = Self::load_at(&data_dir().join("settings.json"));
+        #[cfg(feature = "embedded-host")]
+        let profile = embedded::load(profile, &embedded::path());
+        profile
     }
     fn load_at(path: &Path) -> Self {
         match json_file(path).load() {
@@ -354,12 +365,16 @@ impl Preferences {
         p
     }
     pub fn save(&self) -> Result<()> {
-        self.save_at(&data_dir().join("settings.json"))
+        self.save_shared_at(&data_dir().join("settings.json"), cfg!(feature = "embedded-host"))
     }
     /// 锁内读取最新设置，仅保存这一条快捷键；其它设置及 API 密文原样保留。
     pub fn save_hotkey_change(&self, target: HotkeyTarget) -> Result<Self> {
+        #[cfg(feature = "embedded-host")]
+        return embedded::change(self, target, &embedded::path());
+        #[cfg(not(feature = "embedded-host"))]
         self.save_hotkey_change_at(target, &data_dir().join("settings.json"))
     }
+    #[cfg(any(not(feature = "embedded-host"), test))]
     fn save_hotkey_change_at(&self, target: HotkeyTarget, path: &Path) -> Result<Self> {
         if self.config_read_failed {
             return Err(tr!(
@@ -384,6 +399,9 @@ impl Preferences {
         previous: &Self,
         targets: &[HotkeyTarget],
     ) -> Result<()> {
+        #[cfg(feature = "embedded-host")]
+        return embedded::revert(expected, previous, targets, &embedded::path());
+        #[cfg(not(feature = "embedded-host"))]
         Self::revert_hotkeys_at(
             expected,
             previous,
@@ -391,6 +409,7 @@ impl Preferences {
             &data_dir().join("settings.json"),
         )
     }
+    #[cfg(any(not(feature = "embedded-host"), test))]
     fn revert_hotkeys_at(
         expected: &Self,
         previous: &Self,
@@ -415,7 +434,11 @@ impl Preferences {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn save_at(&self, path: &Path) -> Result<()> {
+        self.save_shared_at(path, false)
+    }
+    fn save_shared_at(&self, path: &Path, keep_standalone_keys: bool) -> Result<()> {
         if self.config_read_failed {
             return Err(tr!(
                 "上次读取设置失败，为保护原配置，请重新打开设置后再保存",
@@ -437,6 +460,21 @@ impl Preferences {
             }
         }
         let json = json_file(path);
+        // 嵌入式偏好与独立版共享。只在持有同一把锁时回填独立版的原始按键字段。
+        if keep_standalone_keys {
+            let _lock = json.lock()?;
+            let original = json.read_locked()?.unwrap_or_default();
+            file.hotkey = original.hotkey;
+            file.hotkey_modifiers = original.hotkey_modifiers;
+            file.hotkey_key = original.hotkey_key;
+            file.capture_trigger = original.capture_trigger;
+            file.pin_hotkey = original.pin_hotkey;
+            file.pin_hotkey_modifiers = original.pin_hotkey_modifiers;
+            file.pin_hotkey_key = original.pin_hotkey_key;
+            file.pin_trigger = original.pin_trigger;
+            file.command_hotkeys = original.command_hotkeys;
+            return Ok(json.write_locked(&file)?);
+        }
         if json.encode(&file).is_err() {
             return Err(tr!(
                 "设置内容过长，请缩短目录或翻译配置",
@@ -1063,6 +1101,7 @@ impl From<&Preferences> for SettingsFile {
     }
 }
 impl SettingsFile {
+    #[cfg(any(not(feature = "embedded-host"), test))]
     fn copy_hotkey_from(&mut self, target: HotkeyTarget, preferences: &Preferences) {
         match target {
             HotkeyTarget::Capture => {

@@ -24,6 +24,8 @@ pub(crate) struct QuickActionSettings {
     name: Entity<TextField>,
     picker: Option<usize>,
     pub(crate) recording_action: Option<String>,
+    #[cfg(feature = "embedded-host")]
+    pub(crate) host_reservation: Option<crate::embedded_triggers::Reservation>,
     _subscriptions: Vec<Subscription>,
 }
 impl QuickActionSettings {
@@ -78,8 +80,13 @@ impl QuickActionSettings {
             name,
             picker: None,
             recording_action: None,
+            #[cfg(feature = "embedded-host")]
+            host_reservation: None,
             _subscriptions: subscriptions,
         }
+    }
+    pub(crate) fn editing(&self) -> bool {
+        self.draft.is_some()
     }
     pub(crate) fn reload(&mut self) {
         self.store = QuickActionStore::load();
@@ -127,6 +134,10 @@ pub(crate) fn hotkey_conflict_message(
                 })
             }),
     );
+    #[cfg(feature = "embedded-host")]
+    if let Some(message) = crate::embedded_triggers::host_conflict(&bindings) {
+        return Some(message);
+    }
     for (index, (name, trigger)) in bindings.iter().enumerate() {
         for (other_name, other_trigger) in &bindings[..index] {
             if crate::trigger::triggers_conflict(trigger, other_trigger) {
@@ -175,11 +186,8 @@ pub(crate) fn notify_tray() {
         return;
     }
     unsafe {
-        use windows::{
-            core::w,
-            Win32::{Foundation::*, UI::WindowsAndMessaging::*},
-        };
-        if let Ok(window) = FindWindowW(w!("RustShot.MVP.Window"), None) {
+        use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+        if let Ok(window) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) {
             let _ = PostMessageW(
                 Some(window),
                 crate::ui::RELOAD_MESSAGE,
@@ -577,6 +585,9 @@ impl SettingsView {
     pub(crate) fn quick_action_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
+        if cfg!(feature = "embedded-host") && self.quick_actions.editing() {
+            return self.quick_action_editor(cx);
+        }
         let mut rows = Vec::new();
         for action in &self.quick_actions.store.actions {
             let id = action.id.clone();
@@ -589,119 +600,194 @@ impl SettingsView {
             let clear_id = id.clone();
             let label = div()
                 .flex_1()
-                .min_w(px(0.))
+                .min_w(px(if cfg!(feature = "embedded-host") {
+                    134.
+                } else {
+                    0.
+                }))
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(div().truncate().child(action.label().to_owned()))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .text_color(rgb(palette.muted))
                         .truncate()
                         .child(action.recipe.summary()),
                 );
-            let row =
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("quick-enabled-{id}")))
-                            .cursor_pointer()
-                            .child(widgets::switch(action.enabled, palette, surface))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.toggle_quick_action(&toggle_id, false, cx)
-                            })),
+            let row = div()
+                .flex()
+                .when(cfg!(feature = "embedded-host"), |row| row.flex_wrap())
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("quick-enabled-{id}")))
+                        .cursor_pointer()
+                        .child(widgets::switch(action.enabled, palette, surface))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.toggle_quick_action(&toggle_id, false, cx)
+                        })),
+                )
+                .child(label);
+            let controls = div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    crate::settings_hotkey::hotkey_box(
+                        SharedString::from(format!("quick-hotkey-{id}")),
+                        if recording {
+                            (!self.recording_held.is_empty()).then(|| {
+                                self.recording_held
+                                    .iter()
+                                    .map(|button| crate::trigger::button_label(*button))
+                                    .collect()
+                            })
+                        } else {
+                            action.hotkey.map(|spec| spec.parts())
+                        },
+                        recording,
+                        136.,
+                        palette,
+                        surface,
                     )
-                    .child(label)
-                    .child(
-                        crate::settings_hotkey::hotkey_box(
-                            SharedString::from(format!("quick-hotkey-{id}")),
-                            if recording {
-                                (!self.recording_held.is_empty()).then(|| {
-                                    self.recording_held
-                                        .iter()
-                                        .map(|button| crate::trigger::button_label(*button))
-                                        .collect()
-                                })
-                            } else {
-                                action.hotkey.map(|spec| spec.parts())
-                            },
-                            recording,
-                            136.,
-                            palette,
-                            surface,
-                        )
-                        .when(action.hotkey.is_some() && !recording, |field| {
-                            field.child(
-                                crate::settings_hotkey::clear_button(
-                                    SharedString::from(format!("quick-hotkey-clear-{clear_id}")),
-                                    tr!("清除快捷键", "Clear hotkey"),
-                                    palette,
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |view, _, _, cx| {
-                                        cx.stop_propagation();
-                                        view.clear_quick_hotkey(&clear_id, cx);
-                                    }),
-                                ),
+                    .when(action.hotkey.is_some() && !recording, |field| {
+                        field.child(
+                            crate::settings_hotkey::clear_button(
+                                SharedString::from(format!("quick-hotkey-clear-{clear_id}")),
+                                tr!("清除快捷键", "Clear hotkey"),
+                                palette,
                             )
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
-                                cx.stop_propagation();
-                                view.start_recording_quick_action(&id, window, cx);
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _, _, cx| {
+                                    cx.stop_propagation();
+                                    view.clear_quick_hotkey(&clear_id, cx);
+                                }),
+                            ),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.start_recording_quick_action(&id, window, cx);
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    widgets::chip(
+                        SharedString::from(format!("quick-tray-{tray_id}")),
+                        tr!("托盘", "Tray"),
+                        action.in_tray,
+                        palette,
+                        surface,
+                    )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.toggle_quick_action(&tray_id, true, cx)
+                    })),
+                )
+                .when(!cfg!(feature = "embedded-host"), |items| {
+                    items
+                        .child(
+                            widgets::button(
+                                SharedString::from(format!("quick-edit-{edit_id}")),
+                                tr!("编辑", "Edit"),
+                                ButtonKind::Secondary,
+                                palette,
+                                surface,
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| view.edit_quick_action(Some(&edit_id), cx),
+                            )),
+                        )
+                        .child(
+                            widgets::button(
+                                SharedString::from(format!("quick-reset-{reset_id}")),
+                                if action.is_builtin() {
+                                    tr!("恢复", "Reset")
+                                } else {
+                                    tr!("删除", "Delete")
+                                },
+                                ButtonKind::Secondary,
+                                palette,
+                                surface,
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.reset_or_delete_quick_action(&reset_id, cx)
+                                },
+                            )),
+                        )
+                });
+            #[cfg(feature = "embedded-host")]
+            let controls = {
+                use crate::toolbar_icons::Icon;
+                let enabled = action.enabled;
+                let run_id = action.id.clone();
+                let edit_id = run_id.clone();
+                let reset_id = run_id.clone();
+                let builtin = action.is_builtin();
+                let button = |key: &str, icon, enabled, tooltip: &'static str| {
+                    widgets::icon_button(
+                        SharedString::from(format!("quick-{key}-{run_id}")),
+                        icon,
+                        enabled,
+                        palette,
+                    )
+                    .tooltip(move |_, cx| {
+                        cx.new(move |_| crate::pin_view::TextToolHint(tooltip))
+                            .into()
+                    })
+                };
+                let run = button(
+                    "run",
+                    Icon::Play,
+                    enabled,
+                    if enabled {
+                        tr!("立即运行", "Run now")
+                    } else {
+                        tr!("请先启用动作", "Enable this action first")
+                    },
+                );
+                let edit = button("edit", Icon::Edit, true, tr!("编辑动作", "Edit action"));
+                let reset = button(
+                    "reset",
+                    if builtin { Icon::Undo } else { Icon::Trash },
+                    true,
+                    if builtin {
+                        tr!("恢复默认动作", "Restore defaults")
+                    } else {
+                        tr!("删除动作", "Delete action")
+                    },
+                );
+                controls
+                    .child(run.when(enabled, |run| {
+                        run.on_click(cx.listener(move |view, _, _, cx| {
+                            if view.quick_controls_ready(cx) {
+                                view.stop_recording_hotkey();
+                                view.status =
+                                    crate::embedded_resident::dispatch(&format!("quick:{run_id}"))
+                                        .err()
+                                        .unwrap_or_default();
                                 cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        widgets::chip(
-                            SharedString::from(format!("quick-tray-{tray_id}")),
-                            tr!("托盘", "Tray"),
-                            action.in_tray,
-                            palette,
-                            surface,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.toggle_quick_action(&tray_id, true, cx)
-                        })),
-                    )
-                    .child(
-                        widgets::button(
-                            SharedString::from(format!("quick-edit-{edit_id}")),
-                            tr!("编辑", "Edit"),
-                            ButtonKind::Secondary,
-                            palette,
-                            surface,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_quick_action(Some(&edit_id), cx)
-                        })),
-                    )
-                    .child(
-                        widgets::button(
-                            SharedString::from(format!("quick-reset-{reset_id}")),
-                            if action.is_builtin() {
-                                tr!("恢复", "Reset")
-                            } else {
-                                tr!("删除", "Delete")
-                            },
-                            ButtonKind::Secondary,
-                            palette,
-                            surface,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.reset_or_delete_quick_action(&reset_id, cx)
-                        })),
-                    );
-            rows.push(row.into_any_element());
+                            }
+                        }))
+                    }))
+                    .child(edit.on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit_quick_action(Some(&edit_id), cx)
+                    })))
+                    .child(reset.on_click(cx.listener(move |view, _, _, cx| {
+                        view.reset_or_delete_quick_action(&reset_id, cx)
+                    })))
+            };
+            rows.push(row.child(controls).into_any_element());
         }
         let add = widgets::button(
             "quick-add",
@@ -715,18 +801,19 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                widgets::section(tr!("快捷动作", "Quick actions"), palette)
-                    .child(widgets::card(surface, rows))
-                    .child(div().pt_3().child(add))
-                    .child(widgets::note(
+            .when(cfg!(feature = "embedded-host"), |body| body
+                .track_focus(&self.hotkey_focus)
+                .on_key_down(cx.listener(Self::record_hotkey)))
+            .child(div().flex().items_center().flex_wrap().gap_3()
+                .child(add)
+                .child(div().flex_1().min_w(px(140.)).child(widgets::note(
                         tr!(
-                            "未绑定热键的动作也可从托盘运行；编辑后点击应用保存。",
-                            "Unbound actions can run from the tray; click Apply after editing."
+                            "点亮「托盘」即可在托盘菜单运行。编辑后点「应用」保存。",
+                            "Select Tray to show an action in the tray menu. Click Apply to save edits."
                         ),
                         palette,
-                    )),
-            )
+                    ))))
+            .child(widgets::card(surface, rows))
             .child(self.quick_action_editor(cx))
             .into_any_element()
     }

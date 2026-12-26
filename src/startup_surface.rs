@@ -5754,7 +5754,7 @@ fn run_native(setup: NativeSetup, prepared: Option<NativePrepared>) -> Result<()
             w!("RustShot.StartupSurface.ReadyQpc"),
             Some(HANDLE(ready_qpc as *mut _)),
         )?;
-        if let Ok(resident) = FindWindowW(w!("RustShot.MVP.Window"), None) {
+        if let Ok(resident) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) {
             let _ = PostMessageW(
                 Some(resident),
                 crate::capture_standby::SURFACE_READY,

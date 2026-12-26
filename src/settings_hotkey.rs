@@ -20,6 +20,8 @@ use std::time::Duration;
 impl SettingsView {
     pub(crate) fn stop_recording_hotkey(&mut self) {
         self.recording_hotkey = false;
+        #[cfg(feature = "embedded-host")]
+        self.quick_actions.host_reservation.take();
         self.quick_actions.recording_action = None;
         self.recording_generation = self.recording_generation.wrapping_add(1);
         self.recording_held.clear();
@@ -44,6 +46,11 @@ impl SettingsView {
         self.recording_hotkey_target = target;
         window.focus(&self.hotkey_focus);
         let owner = crate::gpui_capture::hwnd(window).0 as usize;
+        #[cfg(feature = "embedded-host")]
+        {
+            self.quick_actions.host_reservation =
+                crate::embedded_triggers::suspend_host(owner as isize);
+        }
         crate::ui::set_hotkey_recording(true, owner);
         self.recording_native = Some(owner);
         self.recording_hotkey = true;
@@ -457,10 +464,11 @@ impl SettingsView {
                     .gap_2()
                     .text_size(px(12.))
                     .text_color(rgb(palette.muted))
-                    .child(tr!(
-                        "点击快捷键框后按下组合键即保存；Esc 取消，Backspace 停用。",
-                        "Click a box and press a combination to save it; Esc cancels, Backspace disables."
-                    ))
+                    .child(div().flex_1().min_w(px(0.)).child(if cfg!(feature = "embedded-host") {
+                        tr!("点按录制框，试试 CapsLock + 字母或侧键 + 滚轮。Esc 取消，Backspace 清除。", "Click a box to record CapsLock + a letter or a side button + wheel. Esc cancels, Backspace clears.")
+                    } else {
+                        tr!("点击快捷键框后按下组合键即保存；Esc 取消，Backspace 停用。", "Click a box and press a combination to save it; Esc cancels, Backspace disables.")
+                    }))
                     .child(widgets::help_badge(
                         "hotkeys-help",
                         tr!(
@@ -478,7 +486,7 @@ impl SettingsView {
                         .map(|target| self.hotkey_row(target, cx)),
                 ))
             }))
-            .child(self.quick_action_settings(cx))
+            .when(!cfg!(feature = "embedded-host"), |body| body.child(self.quick_action_settings(cx)))
     }
 
     /// 一个动作一行：名称与说明在左，快捷键框（点击录制、框内清除）与恢复默认在右。
@@ -528,7 +536,11 @@ impl SettingsView {
         };
         let text = div()
             .flex_1()
-            .min_w(px(0.))
+            .min_w(px(if cfg!(feature = "embedded-host") {
+                146.
+            } else {
+                0.
+            }))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -585,8 +597,17 @@ impl SettingsView {
         }
 
         // 已是默认值时只占位，避免按钮出现／消失让快捷键框左右跳动。
-        let reset = if trigger == target.default_binding().map(Trigger::Hotkey) {
-            div().size(px(28.)).flex_shrink_0().into_any_element()
+        let reset = if cfg!(feature = "embedded-host")
+            || trigger == target.default_binding().map(Trigger::Hotkey)
+        {
+            div()
+                .size(px(if cfg!(feature = "embedded-host") {
+                    0.
+                } else {
+                    28.
+                }))
+                .flex_shrink_0()
+                .into_any_element()
         } else {
             let default_mode = Preferences::default().hotkey_mode(target);
             let tip: &'static str = match target {
@@ -608,6 +629,7 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap_3()
+            .when(cfg!(feature = "embedded-host"), |row| row.flex_wrap())
             .min_h(px(60.))
             .px_3()
             .py_2()

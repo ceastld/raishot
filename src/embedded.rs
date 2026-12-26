@@ -14,7 +14,7 @@ pub fn check() -> Result<()> {
     ocr_recipe().map(|_| ())
 }
 
-fn ocr_recipe() -> Result<u32> {
+pub(crate) fn ocr_recipe() -> Result<u32> {
     let action = crate::quick_action::builtin_action("ocr-copy").ok_or("缺少文字识别动作")?;
     Ok(action.recipe.pack()?)
 }
@@ -27,12 +27,15 @@ pub fn run(args: &[String]) -> Result<()> {
     crate::install_worker_diagnostics();
     crate::finish_launch_feedback();
     crate::trace_worker_entry();
+    if args.len() == 5 && args[0] == "--capture-standby" {
+        return crate::run_capture_standby(args);
+    }
     if crate::run_file_launch(args)? {
         return Ok(());
     }
     match args {
         [action] => match action.as_str() {
-            "--capture" => crate::run_gpui(false, false, false),
+            "--capture" | "--region" => crate::run_gpui(false, false, false),
             "--fullscreen" => crate::run_gpui(true, false, false),
             "--all-screens" => crate::run_gpui(false, true, false),
             "--record" => {
@@ -40,8 +43,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 crate::run_gpui(false, false, false)
             }
             "--ocr" => crate::run_gpui_quick(false, false, false, ocr_recipe()?),
-            "--history" => crate::run_auxiliary(false, args),
-            "--pin-file" | "--pin-restore" => crate::run_pin(action),
+            "--history" => crate::embedded_resident::request_page("gallery").map_err(Into::into),
+            "--settings" => crate::embedded_resident::request_page("general").map_err(Into::into),
+            "--pin-workspace" => crate::embedded_resident::request_page("pins").map_err(Into::into),
+            "--pin-file" | "--pin-restore" | "--pin-session-restore" => crate::run_pin(action),
             _ => Err("未知截图操作".into()),
         },
         [command, page, name]
@@ -49,7 +54,23 @@ pub fn run(args: &[String]) -> Result<()> {
                 && page == "--page"
                 && matches!(name.as_str(), "pins" | "history" | "settings" | "help") =>
         {
-            crate::run_auxiliary(true, args)
+            crate::embedded_resident::request_page(name).map_err(Into::into)
+        }
+        [command, flag, value]
+            if flag == "--quick"
+                && matches!(
+                    command.as_str(),
+                    "--region" | "--fullscreen" | "--all-screens"
+                ) =>
+        {
+            let recipe =
+                crate::quick_action::QuickRecipe::parse_code(value)?.ok_or("缺少快捷动作")?;
+            crate::run_gpui_quick(
+                command == "--fullscreen",
+                command == "--all-screens",
+                false,
+                recipe.pack()?,
+            )
         }
         [command, id] if command == "--pin-record" && crate::pin_workspace::valid_pin_id(id) => {
             crate::run_pin_record(id)

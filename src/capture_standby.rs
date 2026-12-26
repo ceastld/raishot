@@ -9,7 +9,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
-    process::{Child, Command},
+    process::Child,
     rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
@@ -574,7 +574,7 @@ impl Slot {
         if token <= 0 || parent_token == 0 {
             return Err("待命进程缺少有效实例标识".into());
         }
-        let child = Command::new(std::env::current_exe()?.with_file_name(crate::brand::GPUI_EXE))
+        let child = crate::brand::worker_command()?
             .args([
                 "--capture-standby",
                 &std::process::id().to_string(),
@@ -1785,7 +1785,8 @@ unsafe fn valid_parent_traced(
     mark_request(trace, |trace| &mut trace.parent_class_begin);
     let mut class = [0u16; 64];
     let length = GetClassNameW(window, &mut class).max(0) as usize;
-    let expected_class = String::from_utf16_lossy(&class[..length]) == "RustShot.MVP.Window";
+    let expected_class =
+        String::from_utf16_lossy(&class[..length]) == crate::brand::RESIDENT_CLASS_NAME;
     mark_request(trace, |trace| &mut trace.parent_class_end);
     mark_request(trace, |trace| &mut trace.parent_props_begin);
     let current_token = GetPropW(window, w!("RustShot.Resident.Token")).0 as usize;

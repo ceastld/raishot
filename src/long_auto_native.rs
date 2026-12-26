@@ -90,7 +90,7 @@ fn owner(window: HWND) -> (u32, u32) {
 fn controlled(window: HWND) -> bool {
     let class = class_name(window);
     class == "RustShot.StartupSurface"
-        || class == "RustShot.MVP.Window"
+        || class == crate::brand::RESIDENT_CLASS_NAME
         || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
         || class == "Zed::Window"
             && (owner(window).0 == std::process::id() || title(window).starts_with(concat!(crate::brand_name!(), " ·")))

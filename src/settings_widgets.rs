@@ -23,11 +23,27 @@ pub(crate) struct Surface {
 }
 
 pub(crate) fn surface(cx: &App) -> Surface {
-    surface_for(crate::theme::is_light(cx))
+    let light = crate::theme::is_light(cx);
+    let base = surface_for(light);
+    if crate::theme::in_host(cx) {
+        return Surface {
+            page: if light { 0xf4f6fb } else { 0x1c1c1c },
+            card: if light { 0xffffff } else { 0x252525 },
+            line: if light { 0xd9e0ef } else { 0x383838 },
+            track: if light { 0xf4f6fb } else { 0x1c1c1c },
+            nav_selected: if light { 0xebf2ff } else { 0x2b333f },
+            on_accent: crate::theme::palette(cx).on_accent,
+            ..base
+        };
+    }
+    base
 }
 
 /// 主窗口的次要文字也会出现在侧栏、分段底色与整行悬停底色上。
 pub(crate) fn palette(cx: &App) -> Palette {
+    if crate::theme::in_host(cx) {
+        return crate::theme::palette(cx);
+    }
     let light = crate::theme::is_light(cx);
     Palette {
         foreground: if light { 0x273340 } else { 0xe8edf3 },

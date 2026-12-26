@@ -5,15 +5,12 @@ use std::{
     collections::VecDeque, ffi::OsString, os::windows::process::CommandExt, path::PathBuf,
     sync::Mutex,
 };
-use windows::{
-    core::w,
-    Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
-        System::DataExchange::COPYDATASTRUCT,
-        UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
-            SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA,
-        },
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, WPARAM},
+    System::DataExchange::COPYDATASTRUCT,
+    UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA,
     },
 };
 
@@ -105,40 +102,38 @@ pub(crate) fn take() -> Vec<Request> {
 
 /// 有托盘时交给托盘启动；没有托盘（独立运行）时直接启动。
 pub(crate) fn send(request: Request) -> Result<()> {
-    if !cfg!(feature = "embedded-host") {
-        unsafe {
-            if let Ok(tray) = FindWindowW(w!("RustShot.MVP.Window"), None) {
-                if !tray.0.is_null() {
-                    let mut process = 0;
-                    GetWindowThreadProcessId(tray, Some(&mut process));
-                    if process != 0 {
-                        let _ = AllowSetForegroundWindow(process);
-                    }
-                    let bytes = request.encode();
-                    let data = COPYDATASTRUCT {
-                        dwData: MAGIC,
-                        cbData: bytes.len() as u32,
-                        lpData: bytes.as_ptr() as *mut _,
-                    };
-                    let mut result = 0;
-                    SendMessageTimeoutW(
-                        tray,
-                        WM_COPYDATA,
-                        WPARAM(0),
-                        LPARAM(&data as *const COPYDATASTRUCT as isize),
-                        SMTO_ABORTIFHUNG,
-                        2_000,
-                        Some(&mut result),
-                    );
-                    if result == 0 {
-                        return Err(crate::tr!(
-                            "托盘未接受请求，请稍后重试",
-                            "The tray did not accept the request; try again"
-                        )
-                        .into());
-                    }
-                    return Ok(());
+    unsafe {
+        if let Ok(tray) = FindWindowW(crate::brand::RESIDENT_WINDOW_CLASS, None) {
+            if !tray.0.is_null() {
+                let mut process = 0;
+                GetWindowThreadProcessId(tray, Some(&mut process));
+                if process != 0 {
+                    let _ = AllowSetForegroundWindow(process);
                 }
+                let bytes = request.encode();
+                let data = COPYDATASTRUCT {
+                    dwData: MAGIC,
+                    cbData: bytes.len() as u32,
+                    lpData: bytes.as_ptr() as *mut _,
+                };
+                let mut result = 0;
+                SendMessageTimeoutW(
+                    tray,
+                    WM_COPYDATA,
+                    WPARAM(0),
+                    LPARAM(&data as *const COPYDATASTRUCT as isize),
+                    SMTO_ABORTIFHUNG,
+                    2_000,
+                    Some(&mut result),
+                );
+                if result == 0 {
+                    return Err(crate::tr!(
+                        "托盘未接受请求，请稍后重试",
+                        "The tray did not accept the request; try again"
+                    )
+                    .into());
+                }
+                return Ok(());
             }
         }
     }

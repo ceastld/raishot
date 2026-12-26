@@ -369,7 +369,7 @@ impl SettingsView {
             div()
                 .id("main-tool-popup-backdrop")
                 .absolute()
-                .top(px(titlebar::HEIGHT))
+                .top(px(if self.is_panel() { 0. } else { titlebar::HEIGHT }))
                 .bottom_0()
                 .left_0()
                 .right_0()
