@@ -17,16 +17,23 @@ impl SettingsView {
         let palette = widgets::palette(cx);
         let surface = widgets::surface(cx);
         let preferences = Preferences::load();
-        let sections = help_sections(
+        let mut sections = help_sections(
             &preferences.hotkey_label(),
             &preferences.hotkey_label_for(crate::hotkey::HotkeyTarget::ClipboardPin),
         );
+        if cfg!(feature = "embedded-host") {
+            // 宿主负责全局快捷键及托盘入口。仅列出截图工作区自己生效的额外绑定。
+            if let Some(start) = sections.first_mut() {
+                start.groups = host_help_groups(&preferences);
+                start.note = Some(tr!(
+                    "在“快捷键与唤起 → 截图与录屏”调整常用快捷键。在“高级触发”中可为截图和贴图增加键盘、鼠标或滚轮组合。",
+                    "Change common shortcuts under Shortcuts & launch → Capture & recording. Use Advanced triggers to add keyboard, mouse or wheel combinations for captures and pins."
+                ));
+            }
+        }
         let columns = if width >= TWO_COLUMN_WIDTH { 2 } else { 1 };
         let mut page = div().w_full().flex_shrink_0().flex().flex_col().gap_6();
-        for section in sections
-            .into_iter()
-            .skip(usize::from(cfg!(feature = "embedded-host")))
-        {
+        for section in sections {
             let groups = section
                 .groups
                 .iter()
@@ -40,6 +47,51 @@ impl SettingsView {
         }
         page
     }
+}
+
+fn host_help_groups(preferences: &Preferences) -> Vec<HelpGroup> {
+    let mut groups = vec![HelpGroup {
+        title: Some(tr!("图库", "Gallery")),
+        rows: [
+            ("Ctrl+O", tr!("加入图片文件", "Add image files")),
+            ("Ctrl+F", tr!("搜索图库", "Search the gallery")),
+            (
+                tr!("空格", "Space"),
+                tr!("预览截图或录屏", "Preview a capture or recording"),
+            ),
+            (
+                "Enter",
+                tr!("贴出或打开所选项目", "Pin or open the selection"),
+            ),
+            ("Delete", tr!("删除所选项目", "Delete the selection")),
+            ("Ctrl+Z", tr!("撤销刚才的删除", "Undo recent deletion")),
+        ]
+        .into_iter()
+        .map(|(key, action)| HelpRow {
+            keys: vec![key.to_owned()],
+            action,
+        })
+        .collect(),
+        tools: Vec::new(),
+    }];
+    let rows: Vec<_> = crate::hotkey::HotkeyTarget::ALL
+        .into_iter()
+        .filter_map(|target| {
+            let trigger = preferences.trigger_for(target)?;
+            Some(HelpRow {
+                keys: vec![trigger.label()],
+                action: target.label(),
+            })
+        })
+        .collect();
+    if !rows.is_empty() {
+        groups.push(HelpGroup {
+            title: Some(tr!("高级触发", "Advanced triggers")),
+            rows,
+            tools: Vec::new(),
+        });
+    }
+    groups
 }
 
 fn help_group(group: &HelpGroup, columns: usize, palette: Palette, surface: Surface) -> AnyElement {

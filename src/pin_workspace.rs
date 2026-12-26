@@ -197,6 +197,9 @@ pub(crate) fn scope() -> u64 {
     for byte in text.as_bytes() {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
     }
+    // 两版共享磁盘与记录租约，实时窗口只接受所属版本的分组刷新、定位和关闭请求。
+    #[cfg(feature = "embedded-host")]
+    let hash = !hash;
     hash.max(1)
 }
 

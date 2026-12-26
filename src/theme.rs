@@ -116,14 +116,23 @@ impl Global for HostAppearance {}
 
 pub(crate) fn in_host(cx: &App) -> bool {
     #[cfg(feature = "embedded-host")]
-    { cx.has_global::<HostAppearance>() }
+    {
+        cx.has_global::<HostAppearance>()
+    }
     #[cfg(not(feature = "embedded-host"))]
-    { let _ = cx; false }
+    {
+        let _ = cx;
+        false
+    }
 }
 
 #[cfg(feature = "embedded-host")]
 pub(crate) fn apply_embedded(dark: bool, english: bool, cx: &mut App) -> bool {
-    let target = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let target = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
     let mut changed = false;
     if !in_host(cx) {
         cx.set_global(HostAppearance);

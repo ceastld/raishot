@@ -26,11 +26,19 @@ pub(crate) struct Route {
 
 impl Route {
     const fn content(key: &'static str, page: MainPage) -> Self {
-        Self { key, page, tab: None }
+        Self {
+            key,
+            page,
+            tab: None,
+        }
     }
 
     const fn settings(key: &'static str, tab: SettingsTab) -> Self {
-        Self { key, page: MainPage::Settings, tab: Some(tab) }
+        Self {
+            key,
+            page: MainPage::Settings,
+            tab: Some(tab),
+        }
     }
 }
 
@@ -82,11 +90,18 @@ impl Workspace {
         cx: &mut App,
     ) -> AnyElement {
         let Some(route) = ROUTES.iter().find(|route| route.key == page).copied() else {
-            return gpui::div().child(tr!("未知截图页面", "Unknown capture page")).into_any_element();
+            return gpui::div()
+                .child(tr!("未知截图页面", "Unknown capture page"))
+                .into_any_element();
         };
         let appearance = crate::theme::apply_embedded(dark, english, cx);
         let width = width.max(1.);
-        let placement = self.view.read(cx).embedded.as_ref().expect("embedded workspace");
+        let placement = self
+            .view
+            .read(cx)
+            .embedded
+            .as_ref()
+            .expect("embedded workspace");
         let entering = !placement.active || placement.route != route.key;
         let changed = entering || (placement.width - width).abs() > 0.5 || appearance;
         if changed {
@@ -112,7 +127,8 @@ impl Workspace {
 
     /// 释放后台播放与原生录入，保留已有的选择、搜索、工具草稿和用户未提交的输入。
     pub fn suspend(&self, window: &mut Window, cx: &mut App) {
-        self.view.update(cx, |view, cx| view.suspend_panel(window, cx));
+        self.view
+            .update(cx, |view, cx| view.suspend_panel(window, cx));
     }
 }
 
@@ -155,7 +171,15 @@ mod tests {
             assert!(ROUTES[..index].iter().all(|other| other.key != route.key));
             assert_eq!(route.page == MainPage::Settings, route.tab.is_some());
         }
-        for tab in [SettingsTab::General, SettingsTab::Capture, SettingsTab::Pin, SettingsTab::Translation, SettingsTab::Hotkeys, SettingsTab::Save, SettingsTab::Toolbar] {
+        for tab in [
+            SettingsTab::General,
+            SettingsTab::Capture,
+            SettingsTab::Pin,
+            SettingsTab::Translation,
+            SettingsTab::Hotkeys,
+            SettingsTab::Save,
+            SettingsTab::Toolbar,
+        ] {
             assert!(ROUTES.iter().any(|route| route.tab == Some(tab)));
         }
         assert!(!Workspace::accepts("unknown"));

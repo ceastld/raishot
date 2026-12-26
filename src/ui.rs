@@ -17,7 +17,7 @@ use windows::{
                 CreateMutexW, GetCurrentThreadId, OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS,
             },
         },
-        UI::{HiDpi::*, Input::Ime::ImmDisableIME, Shell::*, WindowsAndMessaging::*},
+        UI::{Input::Ime::ImmDisableIME, Shell::*, WindowsAndMessaging::*},
     },
 };
 pub const RELOAD_MESSAGE: u32 = WM_APP + 9;
@@ -1385,7 +1385,10 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
     let tray_only = args.iter().any(|arg| arg == "--tray");
     unsafe {
         #[cfg(not(feature = "embedded-host"))]
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        {
+            use windows::Win32::UI::HiDpi::*;
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
         let mutex = CreateMutexW(None, false, crate::brand::RESIDENT_MUTEX)?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(mutex);
@@ -2004,19 +2007,25 @@ fn run_impl(idle_probe: bool, smoke: bool) -> Result<()> {
                     if token > 0 {
                         let mut actual = 0;
                         GetWindowThreadProcessId(target, Some(&mut actual));
-                        let mut title = [0_u16; 80];
-                        let size = GetWindowTextW(target, &mut title);
-                        if actual == owner
-                            && GetForegroundWindow() == target
-                            // 主界面标题为品牌名；旧版设置窗标题随界面语言变化，一并接受。
-                            && (if cfg!(feature = "embedded-host") {
-                                owner == std::process::id()
-                            } else { [
+                        // 嵌入时主界面与事件线程同进程，避免 GetWindowTextW 同步等待 UI 线程。
+                        #[cfg(feature = "embedded-host")]
+                        let trusted_window = owner == std::process::id();
+                        #[cfg(not(feature = "embedded-host"))]
+                        let trusted_window = {
+                            let mut title = [0_u16; 80];
+                            let size = GetWindowTextW(target, &mut title);
+                            let title = String::from_utf16_lossy(&title[..size.max(0) as usize]);
+                            // 独立版兼容旧设置窗口的中英文标题。
+                            [
                                 crate::brand_name!(),
                                 concat!(crate::brand_name!(), " · 设置"),
                                 concat!(crate::brand_name!(), " · Settings"),
                             ]
-                            .contains(&String::from_utf16_lossy(&title[..size.max(0) as usize]).as_str()) })
+                            .contains(&title.as_ref())
+                        };
+                        if actual == owner
+                            && GetForegroundWindow() == target
+                            && trusted_window
                             && native.suspend_hotkeys().is_ok()
                         {
                             native.hotkey_recording = Some((owner, target));

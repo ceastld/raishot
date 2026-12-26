@@ -167,11 +167,18 @@ impl SettingsView {
         self.media_popup.path.as_ref()?;
         let surface = widgets::surface(cx);
         let palette = crate::theme::palette(cx);
-        let available = if self.is_panel() { self.panel_width(window) } else { f32::from(window.viewport_size().width) };
+        let available = if self.is_panel() {
+            self.panel_width(window)
+        } else {
+            f32::from(window.viewport_size().width)
+        };
         let width = (available - 32.).clamp(1., 1240.);
-        let top = if self.is_panel() { 0. } else { titlebar::HEIGHT };
-        let height =
-            (f32::from(window.viewport_size().height) - top - 32.).clamp(1., 860.);
+        let top = if self.is_panel() {
+            0.
+        } else {
+            titlebar::HEIGHT
+        };
+        let height = (f32::from(window.viewport_size().height) - top - 32.).clamp(1., 860.);
         let label = if self.media_popup.video {
             tr!("视频预览", "Video preview")
         } else {

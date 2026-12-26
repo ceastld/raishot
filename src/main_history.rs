@@ -70,6 +70,8 @@ pub(crate) struct HistoryPage {
     pending: Vec<Item>,
     pending_serial: u64,
     detail: bool,
+    /// 嵌入窄窗口时用抽屉承载详情，避免挤掉图库的操作栏。
+    detail_drawer: bool,
     /// 上一帧的布局：每个条目所在的滚动子元素序号与首行条目数，供方向键使用。
     child_index: HashMap<String, usize>,
     row_hint: usize,
@@ -79,8 +81,11 @@ pub(crate) struct HistoryPage {
 }
 impl HistoryPage {
     #[cfg(feature = "embedded-host")]
-    pub(super) fn dismiss_menu(&mut self) {
+    pub(super) fn dismiss_transients(&mut self) {
+        self.tools.cancel_loading();
         self.tools.menu = None;
+        self.detail_drawer = false;
+        self.hide_recovery();
     }
 
     #[cfg(feature = "embedded-host")]
@@ -94,11 +99,12 @@ impl HistoryPage {
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let search = cx.new(|cx| {
-            TextField::new(
-                String::new(),
-                crate::tr!("搜索标题、日期、尺寸", "Search title, date, size"),
-                cx,
-            )
+            let placeholder = crate::i18n::Text("搜索标题、日期、尺寸", "Search title, date, size");
+            if cfg!(feature = "embedded-host") {
+                TextField::new_settings(String::new(), placeholder, cx)
+            } else {
+                TextField::new(String::new(), placeholder.get(), cx)
+            }
         });
         search.update(cx, |field, cx| {
             field.configure_focus(vec![search.downgrade()], window, cx)
@@ -116,7 +122,10 @@ impl HistoryPage {
         // 截图、贴图多在主窗口之外完成（含“新建”菜单先收起主窗口）；回到主窗口时补一次过期重扫。
         let activation =
             cx.observe_window_activation(window, |view: &mut SettingsView, window, cx| {
-                if window.is_window_active() && view.panel_active() && view.page == super::main_page::MainPage::History {
+                if window.is_window_active()
+                    && view.panel_active()
+                    && view.page == super::main_page::MainPage::History
+                {
                     view.history_refresh_if_stale(cx);
                 }
             });
@@ -142,6 +151,7 @@ impl HistoryPage {
             pending: Vec::new(),
             pending_serial: 0,
             detail: true,
+            detail_drawer: false,
             child_index: HashMap::new(),
             row_hint: 4,
             recovery: recovery::RecoveryPanel::default(),
@@ -185,7 +195,7 @@ impl SettingsView {
         if !visible
             || self.media_popup.is_open()
             || self.page != super::MainPage::History
-            || !self.history.detail
+            || (!self.history.detail && !self.history.detail_drawer)
             || self.history.recovery.visible
         {
             self.history_clear_video_preview(cx);
@@ -746,6 +756,12 @@ impl SettingsView {
                 }
                 true
             }
+            "escape"
+                if plain && self.history.detail_drawer && self.history.tools.menu.is_none() =>
+            {
+                self.close_history_drawer(window, cx);
+                true
+            }
             "escape" if plain && !searching && self.history_tools_escape(cx) => true,
             "enter" if plain && !searching && self.history.tools.pick.is_some() => {
                 if !held {
@@ -878,17 +894,25 @@ impl SettingsView {
         let surface = widgets::surface(cx);
         let visible = self.history_visible(cx);
         let viewport = self.panel_width(window);
-        let inset = if self.is_panel() { self.host_inset(viewport) } else { 32. };
+        let inset = if self.is_panel() {
+            self.host_inset(viewport)
+        } else {
+            32.
+        };
         // 仅按实际内容区排布网格。保留滚动条空间，窄屏自动隐藏详情栏。
         let full_width = (viewport - inset * 2. - 12.).max(160.);
         let detail_fits = full_width - DETAIL_WIDTH >= 560.;
+        if detail_fits {
+            self.history.detail_drawer = false;
+        }
         let detail = self.history.detail && detail_fits;
+        let drawer = self.history.detail_drawer;
         let native = crate::gpui_capture::hwnd(window);
         let preview_visible = unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
             IsWindowVisible(native).as_bool() && !IsIconic(native).as_bool()
         };
-        let preview_selection = if detail
+        let preview_selection = if (detail || drawer)
             && preview_visible
             && !self.media_popup.is_open()
             && !self.history_multi()
@@ -993,11 +1017,16 @@ impl SettingsView {
             )
             .child(self.history_new_trigger(cx))
             .child(self.history_tools_trigger(tools::MenuOrigin::Toolbar, cx))
-            .when(detail_fits, |bar| {
+            .when(detail_fits || self.is_panel(), |bar| {
                 bar.child(
                     widgets::icon_button("history-detail-toggle", Icon::Sliders, true, palette)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.history.detail = !view.history.detail;
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if detail_fits {
+                                view.history.detail = !view.history.detail;
+                            } else {
+                                view.history.detail_drawer = true;
+                                window.focus(&view.history.focus);
+                            }
                             view.history_preview_tick(true, cx);
                             cx.notify();
                         })),
@@ -1085,7 +1114,11 @@ impl SettingsView {
             .flex_col()
             .children(tools)
             .child(toolbar)
-            .children(notices.into_iter().map(|n| div().px(px(inset)).pb_3().child(n)))
+            .children(
+                notices
+                    .into_iter()
+                    .map(|n| div().px(px(inset)).pb_3().child(n)),
+            )
             .child(grid);
         let action_bar = self.history_action_bar(detail, cx);
         if !self.history.pending.is_empty() || action_bar.is_some() {
@@ -1152,6 +1185,7 @@ impl SettingsView {
         }
         div()
             .id("history-page")
+            .relative()
             .size_full()
             .flex()
             .overflow_hidden()
@@ -1161,7 +1195,76 @@ impl SettingsView {
             .when(detail, |root| {
                 root.child(self.history_detail(preview_selection.is_some(), cx))
             })
+            .when(drawer, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .occlude()
+                        .flex()
+                        .justify_end()
+                        .bg(rgba(0x00000044))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.close_history_drawer(window, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(DETAIL_WIDTH))
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .bg(rgb(surface.page))
+                                .shadow_lg()
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .p_2()
+                                        .pl_4()
+                                        .child(crate::tr!("详情", "Details"))
+                                        .child(
+                                            widgets::icon_button(
+                                                "history-close-detail",
+                                                Icon::Close,
+                                                true,
+                                                palette,
+                                            )
+                                            .on_click(
+                                                cx.listener(|view, _, window, cx| {
+                                                    view.close_history_drawer(window, cx)
+                                                }),
+                                            ),
+                                        ),
+                                )
+                                .child(
+                                    div().flex_1().min_h(px(0.)).child(
+                                        self.history_detail(preview_selection.is_some(), cx),
+                                    ),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
+    }
+
+    fn close_history_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.detail_drawer = false;
+        self.history.tools.menu = None;
+        self.history_clear_video_preview(cx);
+        window.focus(&self.history.focus);
+        cx.notify();
     }
 
     fn history_grid(

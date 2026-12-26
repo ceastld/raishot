@@ -261,6 +261,11 @@ impl PinsPage {
         self.focus.clone()
     }
 
+    #[cfg(feature = "embedded-host")]
+    pub(super) fn is_composing(&self, cx: &gpui::App) -> bool {
+        self.search.read(cx).is_composing() || self.rename_field.read(cx).is_composing()
+    }
+
     pub(super) fn is_renaming(&self) -> bool {
         self.rename.is_some() || self.pending_group_rename.is_some()
     }
@@ -280,11 +285,12 @@ impl PinsPage {
             },
         );
         let search = cx.new(|cx| {
-            TextField::new(
-                String::new(),
-                crate::tr!("搜索标题、尺寸", "Search title, size"),
-                cx,
-            )
+            let placeholder = crate::i18n::Text("搜索标题、尺寸", "Search title, size");
+            if cfg!(feature = "embedded-host") {
+                TextField::new_settings(String::new(), placeholder, cx)
+            } else {
+                TextField::new(String::new(), placeholder.get(), cx)
+            }
         });
         search.update(cx, |field, cx| {
             field.configure_focus(vec![search.downgrade()], window, cx)
@@ -868,7 +874,11 @@ impl SettingsView {
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
         let panel_width = self.panel_width(window);
-        let inset = if self.is_panel() { self.host_inset(panel_width) } else { 32. };
+        let inset = if self.is_panel() {
+            self.host_inset(panel_width)
+        } else {
+            32.
+        };
         let width = (panel_width - 2. * inset).max(240.);
         let root = div()
             .id("pins-page")

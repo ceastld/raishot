@@ -45,11 +45,17 @@ pub(super) struct ToolState {
     /// 单图工具打开前的后台解码；新的打开或关窗即取消。
     loading: Option<Arc<AtomicBool>>,
 }
-impl Drop for ToolState {
-    fn drop(&mut self) {
-        if let Some(cancel) = &self.loading {
+impl ToolState {
+    pub(super) fn cancel_loading(&mut self) {
+        if let Some(cancel) = self.loading.take() {
             cancel.store(true, Ordering::Release);
         }
+    }
+}
+
+impl Drop for ToolState {
+    fn drop(&mut self) {
+        self.cancel_loading();
     }
 }
 
@@ -334,7 +340,13 @@ impl SettingsView {
         let surface = widgets::surface(cx);
         let columns = if width < 520. { 2 } else { 4 };
         let tools: Vec<_> = tool_registry::MENU.into_iter().flatten().collect();
-        let mut group = div().flex().flex_col().gap_2().flex_shrink_0().px(px(inset)).pb_3();
+        let mut group = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_shrink_0()
+            .px(px(inset))
+            .pb_3();
         for row in tools.chunks(columns) {
             let mut line = div().flex().gap_2();
             for &tool in row {
@@ -654,9 +666,7 @@ impl SettingsView {
 
     /// 分割、测量、条码要整张源像素；后台解码后再开窗口，期间可被新的打开取消。
     fn history_open_decoded(&mut self, tool: ToolId, path: PathBuf, cx: &mut Context<Self>) {
-        if let Some(previous) = self.history.tools.loading.take() {
-            previous.store(true, Ordering::Release);
-        }
+        self.history.tools.cancel_loading();
         let cancel = Arc::new(AtomicBool::new(false));
         self.history.tools.loading = Some(cancel.clone());
         let loading_cancel = cancel.clone();
@@ -875,6 +885,7 @@ impl SettingsView {
         Some(
             div()
                 .flex()
+                .when(self.is_panel(), |row| row.flex_wrap())
                 .items_center()
                 .gap_3()
                 .px_3()
@@ -971,6 +982,7 @@ impl SettingsView {
         };
         let mut bar = div()
             .flex()
+            .when(self.is_panel(), |row| row.flex_wrap())
             .items_center()
             .gap_2()
             .pl(px(if detail { 8. } else { 16. }))
