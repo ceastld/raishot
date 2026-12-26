@@ -209,7 +209,9 @@ impl SettingsView {
         let palette = crate::theme::palette(cx);
         let open = self.history.tools.menu == Some(MenuOrigin::View);
         let button = widgets::icon_button("history-view", Icon::More, true, palette)
-            .tooltip(widgets::hint(crate::tr!("更多操作", "More actions")))
+            .when(!open, |s| {
+                s.tooltip(widgets::hint(crate::tr!("更多操作", "More actions")))
+            })
             .when(open, |s| s.bg(rgb(palette.hover)))
             .on_click(cx.listener(move |view, _, window, cx| {
                 window.focus(&view.history.focus);
@@ -228,6 +230,7 @@ impl SettingsView {
                 crate::tr!("显示详情栏", "Show details")
             };
             tools::menu_panel("history-view-menu", cx)
+                .w(px(222.))
                 .child(
                     item(
                         "history-refresh",

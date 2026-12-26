@@ -242,7 +242,9 @@ pub(super) fn menu_trigger(
     let surface = widgets::surface(cx);
     let (button, tint) = match style {
         MenuStyle::Icon => {
-            return widgets::icon_button(id, icon, true, palette).tooltip(widgets::hint(label))
+            return widgets::icon_button(id, icon, true, palette)
+                .when(!open, |s| s.tooltip(widgets::hint(label)))
+                .when(open, |s| s.bg(rgb(palette.hover)))
         }
         MenuStyle::Standard => (
             action_button(id, Some(icon), label, false, palette, surface),
