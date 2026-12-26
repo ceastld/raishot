@@ -75,4 +75,6 @@ OCR 的 ORT、模型和字典从固定官方来源后台下载，并按固定字
 
 宿主若启用 `serde_json/arbitrary_precision`，内部标签和展开字段中的小数会经过 Serde 缓冲。贴图历史和剪贴板位置先还原缓冲的 JSON 数字，再按原类型校验，磁盘格式保持不变。可用 `cargo test --locked --lib --features embedded-host,serde_json/arbitrary_precision -- pin_workspace_db_ pin_text_document:: pin_raster_document:: clipboard_placement` 检查兼容性。
 
+嵌入式快捷动作分成 `quick-actions` 流程编辑和 `action-keys` 键位录入，两页共用同一份动作存储。额外组合仍由 `hotkeys` 编辑。主菜单中已有的原始截图和识别复制预设只在没有独立键位时折叠，原动作 ID 和配方仍可调用。`embedded_storage::directories` 向宿主提供实际数据目录，不负责迁移或清理。
+
 主线程通过 `embedded_view::Workspace` 在已有 GPUI 窗口中挂载图库、贴图、图片工具、快捷动作、设置和帮助。离开前先检查 `can_leave`，隐藏后调用 `suspend`。宿主持有 `embedded_resident::start` 返回的守卫，消息线程负责预热、恢复贴图及分派截图命令，页面跳转通过回调送回宿主。退出时释放守卫。宿主通过 `embedded_triggers` 提供现有绑定与录入状态，额外组合和快捷动作使用独立文件，避免直接启用独立版键位。

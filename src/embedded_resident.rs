@@ -273,7 +273,7 @@ pub fn quick_actions() -> Vec<(String, String)> {
         .actions
         .actions
         .iter()
-        .filter(|a| a.enabled && a.in_tray)
+        .filter(|a| a.enabled && a.in_tray && !a.uses_main_entry())
         .map(|a| (a.id.clone(), a.label().to_owned()))
         .collect()
 }
@@ -349,6 +349,34 @@ pub(crate) fn extra_pin_owners() -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_entry_dedup_only_hides_unchanged_unbound_presets() {
+        use crate::quick_action::{builtin_action, builtin_actions, HistoryPolicy};
+        let actions = builtin_actions();
+        let shared: Vec<_> = actions
+            .iter()
+            .filter(|a| a.uses_main_entry())
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(shared, ["capture", "ocr-copy"]);
+        let original = builtin_action("ocr-copy").unwrap();
+        let mut customized = original.clone();
+        customized.recipe.history = HistoryPolicy::Inherit;
+        assert!(!customized.uses_main_entry());
+        let mut named = original.clone();
+        named.name = "定制 OCR".into();
+        assert!(!named.uses_main_entry());
+        let mut custom = original.clone();
+        custom.id = "custom-01".into();
+        assert!(!custom.uses_main_entry());
+        let mut bound = original.clone();
+        bound.hotkey = Some(crate::hotkey::HotkeySpec::default());
+        assert!(!bound.uses_main_entry());
+        let mut disabled = original;
+        disabled.enabled = false;
+        assert!(!disabled.uses_main_entry());
+    }
+
     #[test]
     fn commands_have_distinct_host_actions_and_isolated_window_names() {
         let mut names = std::collections::HashSet::new();

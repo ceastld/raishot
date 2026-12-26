@@ -359,6 +359,18 @@ impl QuickAction {
         }
         &self.name
     }
+    /// 图形宿主的主菜单已经提供这两项。只折叠原样且没有独立键位的预设；
+    /// 同名的自定义动作、不同输出策略以及已有键位始终保留自己的入口。
+    #[cfg(feature = "embedded-host")]
+    pub(crate) fn uses_main_entry(&self) -> bool {
+        self.enabled
+            && self.hotkey.is_none()
+            && matches!(self.id.as_str(), "capture" | "ocr-copy")
+            && BUILTIN_PRESETS.iter().any(|preset| {
+                preset.id == self.id && self.name == preset.name.0 && self.recipe == preset.recipe
+            })
+    }
+
     pub fn is_builtin(&self) -> bool {
         BUILTIN_PRESETS.iter().any(|preset| preset.id == self.id)
     }

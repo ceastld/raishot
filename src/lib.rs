@@ -12,6 +12,8 @@ pub mod embedded_view;
 pub mod embedded_resident;
 #[cfg(feature = "embedded-host")]
 pub mod embedded_triggers;
+#[cfg(feature = "embedded-host")]
+pub mod embedded_storage;
 mod annotation;
 mod arrow_geometry;
 mod audio_capture;

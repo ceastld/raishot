@@ -52,6 +52,7 @@ const ROUTES: &[Route] = &[
     Route::settings("pin", SettingsTab::Pin),
     Route::settings("translation", SettingsTab::Translation),
     Route::settings("hotkeys", SettingsTab::Hotkeys),
+    Route::settings("action-keys", SettingsTab::Hotkeys),
     Route::settings("quick-actions", SettingsTab::Hotkeys),
     Route::settings("save", SettingsTab::Save),
     Route::settings("toolbar", SettingsTab::Toolbar),
@@ -181,6 +182,9 @@ mod tests {
             SettingsTab::Toolbar,
         ] {
             assert!(ROUTES.iter().any(|route| route.tab == Some(tab)));
+        }
+        for route in ["quick-actions", "action-keys", "hotkeys"] {
+            assert!(Workspace::accepts(route));
         }
         assert!(!Workspace::accepts("unknown"));
     }

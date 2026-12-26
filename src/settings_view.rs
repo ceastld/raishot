@@ -348,6 +348,9 @@ impl SettingsView {
                     }
                 });
             }
+            if route.tab == Some(SettingsTab::Hotkeys) && !self.quick_actions.editing() {
+                self.quick_actions.reload();
+            }
             if let Some(tab) = route.tab {
                 self.switch_tab(tab, window, cx);
             } else {
@@ -526,7 +529,7 @@ impl SettingsView {
             padding.max(((available - 920.) / 2.).floor())
         }
     }
-    fn panel_route(&self, route: &str) -> bool {
+    pub(crate) fn panel_route(&self, route: &str) -> bool {
         #[cfg(feature = "embedded-host")]
         if let Some(panel) = &self.embedded {
             return panel.route == route;
@@ -1312,6 +1315,10 @@ impl SettingsView {
                     )
             }
             SettingsTab::Translation => column.child(self.translation_settings(cx)),
+            #[cfg(feature = "embedded-host")]
+            SettingsTab::Hotkeys if self.panel_route("action-keys") => {
+                column.child(self.quick_action_bindings(cx))
+            }
             SettingsTab::Hotkeys if self.panel_route("quick-actions") => {
                 column.child(self.quick_action_settings(cx))
             }
@@ -1488,12 +1495,12 @@ impl Render for SettingsView {
             (
                 tr!("快捷动作", "Quick actions"),
                 tr!(
-                    "选择采集方式、编辑和输出步骤，并可给动作绑定快捷键。",
-                    "Combine capture, editing and output steps with a shortcut."
+                    "组合截图、编辑和输出步骤。点亮「托盘」即可从托盘菜单运行。",
+                    "Combine capture, editing and output steps. Select Tray to add an action to the tray menu."
                 ),
             )
         } else if self.panel_route("hotkeys") {
-            (tr!("高级触发", "Advanced triggers"), tr!("为截图和贴图增加键盘、鼠标或滚轮组合。原有快捷键仍可使用。", "Add keyboard, mouse or wheel combinations for captures and pins. Existing shortcuts still work."))
+            (tr!("更多组合", "Extra triggers"), "")
         } else if self.panel_route("tools") {
             (
                 tr!("图片工具", "Image tools"),
@@ -1598,8 +1605,9 @@ impl Render for SettingsView {
                     .h_full()
                     .flex()
                     .flex_col()
-                    // 融合图库由侧栏标明当前页，直接从单行筛选栏开始。
-                    .when(!(embedded && self.page == MainPage::History), |body| body.child(
+                    // 图库与已带宿主导航的触发页直接从操作区开始。
+                    .when(!(embedded && (self.page == MainPage::History
+                        || self.panel_route("hotkeys") || self.panel_route("action-keys"))), |body| body.child(
                         div()
                             .relative()
                             .flex_shrink_0()

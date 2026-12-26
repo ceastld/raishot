@@ -17,6 +17,33 @@ use gpui::{
 };
 use std::time::Duration;
 
+#[cfg(feature = "embedded-host")]
+fn has_primary_shortcut(target: HotkeyTarget) -> bool {
+    matches!(
+        target,
+        HotkeyTarget::Capture
+            | HotkeyTarget::CurrentScreen
+            | HotkeyTarget::AllScreens
+            | HotkeyTarget::ClipboardPin
+            | HotkeyTarget::PinWorkspace
+            | HotkeyTarget::History
+    )
+}
+
+#[cfg(all(test, feature = "embedded-host"))]
+#[test]
+fn extra_triggers_hide_only_operations_with_primary_bindings() {
+    let shared: Vec<_> = HotkeyTarget::ALL
+        .into_iter()
+        .filter(|&target| has_primary_shortcut(target))
+        .collect();
+    assert_eq!(shared.len(), 6);
+    assert!(shared.contains(&HotkeyTarget::Capture));
+    assert!(shared.contains(&HotkeyTarget::ClipboardPin));
+    assert!(!shared.contains(&HotkeyTarget::PinRestore));
+    assert!(!shared.contains(&HotkeyTarget::Settings));
+}
+
 impl SettingsView {
     pub(crate) fn stop_recording_hotkey(&mut self) {
         self.recording_hotkey = false;
@@ -443,15 +470,22 @@ impl SettingsView {
         let palette = crate::theme::palette(cx);
         let surface = widgets::surface(cx);
         let mut categories = Vec::new();
+        let mut targets = Vec::new();
         for target in HotkeyTarget::ALL {
+            #[cfg(feature = "embedded-host")]
+            if has_primary_shortcut(target) {
+                continue;
+            }
+            targets.push(target);
             if !categories.contains(&target.category()) {
                 categories.push(target.category());
             }
         }
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap_6()
+            .when(cfg!(feature = "embedded-host"), |el| el.gap_4())
             .flex_shrink_0()
             .track_focus(&self.hotkey_focus)
             .on_key_down(cx.listener(Self::record_hotkey))
@@ -478,15 +512,88 @@ impl SettingsView {
                         palette,
                         surface,
                     )),
+            );
+        #[cfg(feature = "embedded-host")]
+        let body = body.child(self.extra_trigger_section(cx));
+        body.children(categories.into_iter().map(|category| {
+            widgets::section(category, palette).child(widgets::card(
+                surface,
+                targets
+                    .iter()
+                    .copied()
+                    .filter(|target| target.category() == category)
+                    .map(|target| self.hotkey_row(target, cx)),
+            ))
+        }))
+        .when(!cfg!(feature = "embedded-host"), |body| {
+            body.child(self.quick_action_settings(cx))
+        })
+    }
+
+    /// 已有附加组合常驻可见。未设置的主命令只有在用户想新增第二种触发时才出现。
+    #[cfg(feature = "embedded-host")]
+    fn extra_trigger_section(&self, cx: &mut Context<Self>) -> Div {
+        let palette = crate::theme::palette(cx);
+        let surface = widgets::surface(cx);
+        let expanded = self.quick_actions.show_extra_triggers;
+        let rows: Vec<_> = HotkeyTarget::ALL
+            .into_iter()
+            .filter(|&target| has_primary_shortcut(target))
+            .filter(|&target| {
+                expanded
+                    || self.preferences.trigger_for(target).is_some()
+                    || self
+                        .hotkey_error
+                        .as_ref()
+                        .is_some_and(|(failed, _)| *failed == target)
+                    || (self.recording_hotkey && self.recording_hotkey_target == target)
+            })
+            .map(|target| self.hotkey_row(target, cx))
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr!(
+                                "为常用操作追加组合",
+                                "Extra shortcuts for common actions"
+                            )),
+                    )
+                    .child(
+                        widgets::chip(
+                            "hotkey-show-extra",
+                            if expanded {
+                                tr!("仅显示已设置", "Assigned only")
+                            } else {
+                                tr!("添加组合", "Add shortcut")
+                            },
+                            expanded,
+                            palette,
+                            surface,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.stop_recording_hotkey();
+                            view.quick_actions.show_extra_triggers =
+                                !view.quick_actions.show_extra_triggers;
+                            cx.notify();
+                        })),
+                    ),
             )
-            .children(categories.into_iter().map(|category| {
-                widgets::section(category, palette).child(widgets::card(
-                    surface,
-                    HotkeyTarget::ALL.into_iter().filter(|target| target.category() == category)
-                        .map(|target| self.hotkey_row(target, cx)),
-                ))
-            }))
-            .when(!cfg!(feature = "embedded-host"), |body| body.child(self.quick_action_settings(cx)))
+            .when(!rows.is_empty(), |group| {
+                group.child(widgets::card(surface, rows))
+            })
     }
 
     /// 一个动作一行：名称与说明在左，快捷键框（点击录制、框内清除）与恢复默认在右。
@@ -548,7 +655,19 @@ impl SettingsView {
                 div()
                     .text_size(px(14.))
                     .text_color(rgb(palette.foreground))
-                    .child(target.label()),
+                    .child(if cfg!(feature = "embedded-host") {
+                        match target {
+                            HotkeyTarget::Capture => tr!("区域截图", "Capture region"),
+                            HotkeyTarget::CurrentScreen => tr!("全屏截图", "Full screen"),
+                            HotkeyTarget::AllScreens => tr!("截取所有屏幕", "All displays"),
+                            HotkeyTarget::Settings => tr!("截图设置", "Capture settings"),
+                            HotkeyTarget::History => tr!("图库", "Library"),
+                            HotkeyTarget::PinWorkspace => tr!("贴图管理", "Manage pins"),
+                            _ => target.label(),
+                        }
+                    } else {
+                        target.label()
+                    }),
             )
             .child(
                 div()
@@ -568,16 +687,28 @@ impl SettingsView {
         } else {
             trigger.as_ref().map(Trigger::parts)
         };
-        let mut field = hotkey_box(record_id.clone(), keys, recording, 200., palette, surface)
-            .child(self.settings_probe(record_id.to_string()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, _, window, cx| {
-                    cx.stop_propagation();
-                    v.start_recording_hotkey(target, window, cx);
-                    cx.notify();
-                }),
-            );
+        let min_width = if cfg!(feature = "embedded-host") {
+            184.
+        } else {
+            200.
+        };
+        let mut field = hotkey_box(
+            record_id.clone(),
+            keys,
+            recording,
+            min_width,
+            palette,
+            surface,
+        )
+        .child(self.settings_probe(record_id.to_string()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, window, cx| {
+                cx.stop_propagation();
+                v.start_recording_hotkey(target, window, cx);
+                cx.notify();
+            }),
+        );
         if trigger.is_some() && !recording {
             field = field.child(
                 clear_button(
